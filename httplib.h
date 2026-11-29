@@ -565,6 +565,13 @@ using socket_t = int;
 #define CPPHTTPLIB_MBEDTLS_V3
 #endif
 
+// SSLServer (and SSLClients on several threads) use Mbed TLS concurrently.
+#if !defined(MBEDTLS_THREADING_C) &&                                           \
+    !defined(CPPHTTPLIB_MBEDTLS_SINGLE_THREADED)
+#error                                                                         \
+    "Mbed TLS must be built with MBEDTLS_THREADING_C. Define CPPHTTPLIB_MBEDTLS_SINGLE_THREADED if it is only ever used from one thread."
+#endif
+
 #endif // CPPHTTPLIB_MBEDTLS_SUPPORT
 
 #ifdef CPPHTTPLIB_WOLFSSL_SUPPORT
