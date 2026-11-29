@@ -2340,7 +2340,8 @@ TEST(BearerTokenAuthTest, SchemeValidation) {
       {"x", ""},
       {"Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==", ""},
       {"Bearer abc123", "abc123"},
-      {"bearer abc123", "abc123"}, // scheme match is case-insensitive
+      {"bearer abc123", "abc123"},  // scheme match is case-insensitive
+      {"Bearer  abc123", "abc123"}, // 1*SP after the scheme
   };
 
   for (const auto &c : cases) {
@@ -4040,6 +4041,13 @@ TEST(DigestAuthTest, RealmContainingCommaIsNotSplit) {
       {"Digest realm=\"test,realm\", qop=\"auth\", nonce=\"abc123\", "
        "algorithm=MD5"},
       "test,realm");
+}
+
+// RFC 9110 11.6.1: 1*SP separates the scheme from its first auth-param.
+TEST(DigestAuthTest, SeveralSpacesAfterScheme) {
+  auto authorization =
+      get_digest_retry_authorization({"Digest  realm=\"r\", nonce=\"n\""});
+  EXPECT_NE(std::string::npos, authorization.find("nonce=\"n\""));
 }
 
 // RFC 9110 11.2: auth-param names are matched case-insensitively.
