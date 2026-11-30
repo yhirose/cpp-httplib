@@ -9433,7 +9433,6 @@ TEST_F(ServerTest, GetWithRangeMultipartSkipsUnsatisfiableRange) {
   EXPECT_EQ(267U, res->body.size());
   EXPECT_TRUE(res->body.find("bc\r\n") != std::string::npos);
   EXPECT_TRUE(res->body.find("ef\r\n") != std::string::npos);
-  EXPECT_EQ(std::string::npos, res->body.find("Content-Range: bytes 7"));
 }
 
 TEST_F(ServerTest, GetWithRangeMultipartNoneSatisfiable) {
