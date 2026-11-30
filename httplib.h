@@ -11007,7 +11007,10 @@ inline bool range_error(Request &req, Response &res) {
       return true;
     }
 
-    for (auto &r : req.ranges) {
+    Ranges satisfiable_ranges;
+    satisfiable_ranges.reserve(req.ranges.size());
+
+    for (auto r : req.ranges) {
       auto &first_pos = r.first;
       auto &last_pos = r.second;
 
@@ -11036,10 +11039,12 @@ inline bool range_error(Request &req, Response &res) {
         last_pos = content_len - 1;
       }
 
-      // Range must be within content length
+      // RFC 9110 14.1.1: a range whose first-pos is not less than the length
+      // (or a zero suffix-length) is unsatisfiable. The set is satisfiable if
+      // any of its ranges is, and only the satisfiable ones are served.
       if (!(0 <= first_pos && first_pos <= last_pos &&
             last_pos <= content_len - 1)) {
-        return true;
+        continue;
       }
 
       // Request must not have more than two overlapping ranges
@@ -11053,7 +11058,12 @@ inline bool range_error(Request &req, Response &res) {
       }
 
       processed_ranges.emplace_back(first_pos, last_pos);
+      satisfiable_ranges.push_back(r);
     }
+
+    // None of the ranges is satisfiable (RFC 9110 15.5.17)
+    if (satisfiable_ranges.empty()) { return true; }
+    req.ranges = std::move(satisfiable_ranges);
 
     // After validation, coalesce overlapping ranges as per RFC 9110
     coalesce_ranges(req.ranges, static_cast<size_t>(content_len));
