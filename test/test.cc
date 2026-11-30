@@ -9410,10 +9410,47 @@ TEST_F(ServerTest, GetWithRangeMultipart) {
 }
 
 TEST_F(ServerTest, GetWithRangeMultipartOffsetGreaterThanContent) {
+  // RFC 9110 14.1.1: the set is satisfiable when any of its ranges is, and the
+  // unsatisfiable ones are left out of the response.
   auto res = cli_.Get("/with-range",
-                      Headers{{make_range_header({{-1, 2}, {10000, 30000}})}});
+                      Headers{make_range_header({{-1, 2}, {10000, 30000}}),
+                              {"Accept-Encoding", ""}});
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
-  EXPECT_EQ(StatusCode::RangeNotSatisfiable_416, res->status);
+  EXPECT_EQ(StatusCode::PartialContent_206, res->status);
+  EXPECT_EQ("2", res->get_header_value("Content-Length"));
+  EXPECT_EQ("bytes 5-6/7", res->get_header_value("Content-Range"));
+  EXPECT_EQ(std::string("fg"), res->body);
+}
+
+TEST_F(ServerTest, GetWithRangeMultipartSkipsUnsatisfiableRange) {
+  auto res =
+      cli_.Get("/with-range",
+               Headers{{make_range_header({{1, 2}, {10000, 30000}, {4, 5}})}});
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::PartialContent_206, res->status);
+  EXPECT_EQ("267", res->get_header_value("Content-Length"));
+  EXPECT_EQ(false, res->has_header("Content-Range"));
+  EXPECT_EQ(267U, res->body.size());
+  EXPECT_TRUE(res->body.find("bc\r\n") != std::string::npos);
+  EXPECT_TRUE(res->body.find("ef\r\n") != std::string::npos);
+}
+
+TEST_F(ServerTest, GetWithRangeMultipartNoneSatisfiable) {
+  for (auto range : {"bytes=7-, -0", "bytes=10000-30000, 7-8"}) {
+    auto res = cli_.Get("/with-range", Headers{{"Range", range}});
+    ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+    EXPECT_EQ(StatusCode::RangeNotSatisfiable_416, res->status) << range;
+  }
+}
+
+TEST_F(ServerTest, GetStreamedWithRangeSkipsUnsatisfiableRange) {
+  auto res =
+      cli_.Get("/streamed-with-range", Headers{{"Range", "bytes=7-, 2-3"}});
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::PartialContent_206, res->status);
+  EXPECT_EQ("2", res->get_header_value("Content-Length"));
+  EXPECT_EQ("bytes 2-3/7", res->get_header_value("Content-Range"));
+  EXPECT_EQ(std::string("cd"), res->body);
 }
 
 TEST_F(ServerTest, GetWithRangeCustomizedResponse) {
