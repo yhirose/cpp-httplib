@@ -20449,7 +20449,6 @@ TEST(MultipartFormDataTest, AlternateFilenameWithLanguageTag) {
 
   Server svr;
   svr.Post("/test", [&](const Request &req, Response &res) {
-    // RFC 8187 puts an optional language tag between the two quotes
     ASSERT_EQ("A.txt", req.form.get_file("file1").filename);
     ASSERT_EQ("na\xC3\xAFve.txt", req.form.get_file("file2").filename);
 
@@ -20481,6 +20480,7 @@ TEST(MultipartFormDataTest, AlternateFilenameWithLanguageTag) {
 
   auto req = "POST /test HTTP/1.1\r\n"
              "Host: localhost\r\n"
+             "Connection: close\r\n"
              "Content-Type: multipart/form-data;boundary=--------\r\n"
              "Content-Length: " +
              std::to_string(body.size()) + "\r\n\r\n" + body;

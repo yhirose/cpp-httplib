@@ -10509,9 +10509,7 @@ public:
 
               it = params.find("filename*");
               if (it != params.end()) {
-                // RFC 8187: charset'[language]'value-chars, and only UTF-8
-                // encoding is allowed. The language tag does not change the
-                // name.
+                // RFC 8187: UTF-8'[language]'value-chars
                 const auto &val = it->second;
                 constexpr const char utf8_prefix[] = "UTF-8'";
                 constexpr size_t prefix_len = str_len(utf8_prefix);
