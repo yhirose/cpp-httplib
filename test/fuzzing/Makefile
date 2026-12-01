@@ -19,6 +19,8 @@ FUZZERS = server_fuzzer url_parser_fuzzer header_parser_fuzzer client_fuzzer mul
 all : $(FUZZERS)
 	./server_fuzzer corpus/*
 	./server_mount_fuzzer corpus_mount/*
+	./multipart_parser_fuzzer corpus_multipart/*
+	./chunked_decoder_fuzzer corpus_chunked/*
 
 # Fuzz target, so that you can choose which $(LIB_FUZZING_ENGINE) to use.
 server_fuzzer : server_fuzzer.cc fuzzed_stream.h ../../httplib.h
@@ -46,13 +48,13 @@ websocket_fuzzer : websocket_fuzzer.cc ../../httplib.h
 sse_parser_fuzzer : sse_parser_fuzzer.cc ../../httplib.h
 	$(CXX) $(CXXFLAGS) -o $@  $<  $(ZLIB_SUPPORT)  $(LIB_FUZZING_ENGINE) -pthread -lanl
 
-chunked_decoder_fuzzer : chunked_decoder_fuzzer.cc fuzzed_stream.h ../../httplib.h
-	$(CXX) $(CXXFLAGS) -o $@  $<  $(ZLIB_SUPPORT)  $(LIB_FUZZING_ENGINE) -pthread -lanl
-	zip -q -r chunked_decoder_fuzzer_seed_corpus.zip corpus_chunked
-
 server_mount_fuzzer : server_mount_fuzzer.cc fuzzed_stream.h ../../httplib.h
 	$(CXX) $(CXXFLAGS) -o $@  $<  $(ZLIB_SUPPORT)  $(LIB_FUZZING_ENGINE) -pthread -lanl
 	zip -q -r server_mount_fuzzer_seed_corpus.zip corpus_mount
+
+chunked_decoder_fuzzer : chunked_decoder_fuzzer.cc fuzzed_stream.h ../../httplib.h
+	$(CXX) $(CXXFLAGS) -o $@  $<  $(ZLIB_SUPPORT)  $(LIB_FUZZING_ENGINE) -pthread -lanl
+	zip -q -r chunked_decoder_fuzzer_seed_corpus.zip corpus_chunked
 
 clean:
 	rm -f server_fuzzer pem *.0 *.o *.1 *.srl *.zip
