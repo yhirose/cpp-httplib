@@ -34,11 +34,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   // payload limit: none, smaller than one chunk, one read buffer, the default,
   // and SIZE_MAX, so the limit checks run at their boundaries.
   static const size_t max_lens[] = {0,
-                                     1,
-                                     16,
-                                     4096,
-                                     CPPHTTPLIB_PAYLOAD_MAX_LENGTH,
-                                     (std::numeric_limits<size_t>::max)()};
+                                    1,
+                                    16,
+                                    4096,
+                                    CPPHTTPLIB_PAYLOAD_MAX_LENGTH,
+                                    (std::numeric_limits<size_t>::max)()};
   auto selector = data[0];
   auto max_len = max_lens[(selector & 0x07) % 6];
 
