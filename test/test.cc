@@ -25415,6 +25415,36 @@ TEST(SSLClientTest, UnframedBodyEndsOnlyAtCloseNotify) {
 }
 #endif
 
+TEST(ResponseHeaderLengthTest, ClientReadsLongerFieldsThanServer) {
+  const auto value = std::string(CPPHTTPLIB_HEADER_MAX_LENGTH * 2, 'a');
+  const auto response = "HTTP/1.1 200 OK\r\n"
+                        "X-Long: " +
+                        value +
+                        "\r\n"
+                        "Content-Length: 2\r\n"
+                        "Connection: close\r\n\r\nok";
+
+  with_single_response(response, [&](Client &cli) {
+    auto res = cli.Get("/");
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(value, res->get_header_value("X-Long"));
+  });
+
+  with_single_response(response, [&](Client &cli) {
+    auto handle = cli.open_stream("GET", "/");
+    ASSERT_TRUE(handle.is_valid()) << to_string(handle.error);
+    EXPECT_EQ(value, handle.response->get_header_value("X-Long"));
+  });
+
+  std::string out;
+  test_raw_request("GET /hi HTTP/1.1\r\n"
+                   "Host: localhost\r\n"
+                   "X-Long: " +
+                       value + "\r\n\r\n",
+                   &out);
+  EXPECT_EQ("HTTP/1.1 400 Bad Request", out.substr(0, 24));
+}
+
 TEST(InterimResponseTest, SkippedWithTheirHeaderFields) {
   const char *responses[] = {
       "HTTP/1.1 103 Early Hints\r\n"
