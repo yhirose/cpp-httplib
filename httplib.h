@@ -10516,14 +10516,17 @@ public:
 
               it = params.find("filename*");
               if (it != params.end()) {
-                // RFC 5987: only UTF-8 encoding is allowed
+                // RFC 8187: UTF-8'[language]'value-chars
                 const auto &val = it->second;
-                constexpr const char utf8_prefix[] = "UTF-8''";
+                constexpr const char utf8_prefix[] = "UTF-8'";
                 constexpr size_t prefix_len = str_len(utf8_prefix);
-                if (val.size() > prefix_len &&
-                    start_with_case_ignore(val, utf8_prefix)) {
+                const auto value_pos = start_with_case_ignore(val, utf8_prefix)
+                                           ? val.find('\'', prefix_len)
+                                           : std::string::npos;
+                if (value_pos != std::string::npos &&
+                    value_pos + 1 < val.size()) {
                   file_.filename = decode_path_component(
-                      val.substr(prefix_len)); // override...
+                      val.substr(value_pos + 1)); // override...
                 } else {
                   is_valid_ = false;
                   return false;
