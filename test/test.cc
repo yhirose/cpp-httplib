@@ -27144,8 +27144,7 @@ TEST(ETagTest, IfRangeWithDate) {
   EXPECT_EQ(200, res3->status);
   EXPECT_EQ(content, res3->body);
 
-  // Range request with future If-Range date: the date must exactly match
-  // Last-Modified (RFC 9110 Section 13.1.5), so should get 200 (full content)
+  // Range request with future If-Range date: should get 200 (full content)
   Headers h4 = {{"Range", "bytes=0-4"},
                 {"If-Range", "Sun, 01 Jan 2099 00:00:00 GMT"}};
   auto res4 = cli.Get("/static/if_range_date_testfile.txt", h4);
@@ -27154,9 +27153,7 @@ TEST(ETagTest, IfRangeWithDate) {
   EXPECT_EQ(content, res4->body);
 
 #if defined(__APPLE__) || defined(__linux__)
-  // The file is replaced by another one with an older mtime. A client resuming
-  // with the old Last-Modified must get the new file in full, not a range of
-  // it spliced onto the old download.
+  // File replaced by one with an older mtime: should get 200 (full content)
   const std::string replaced = "abcdefghij9876543210";
   {
     std::ofstream ofs(fname);

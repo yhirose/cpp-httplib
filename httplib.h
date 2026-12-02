@@ -15651,9 +15651,7 @@ inline bool Server::check_if_range(Request &req, const std::string &etag,
         // Weak ETags are not valid for If-Range (RFC 9110 Section 13.1.5)
         return false;
       } else {
-        // HTTP-date comparison: the date must exactly match Last-Modified
-        // (RFC 9110 Section 13.1.5). A later date is not enough, because a
-        // file replaced by one with an older mtime would still match.
+        // HTTP-date must exactly match Last-Modified (RFC 9110 Section 13.1.5)
         auto t = detail::parse_http_date(val);
         return (t != static_cast<time_t>(-1) && mtime == t);
       }
