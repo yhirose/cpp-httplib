@@ -16099,7 +16099,8 @@ inline void Server::apply_ranges(const Request &req, Response &res,
       res.body.swap(data);
     }
 
-    if (type != detail::EncodingType::None) {
+    if (type != detail::EncodingType::None &&
+        !detail::is_partial_content(req, res)) {
       output_pre_compression_log(req, res);
 
       if (auto compressor = detail::make_compressor(type)) {
