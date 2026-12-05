@@ -9925,9 +9925,16 @@ TEST_F(ServerTest, PutContentWithDeflate) {
   cli_.set_compress(false);
   Headers headers;
   headers.emplace("Content-Encoding", "deflate");
-  // PUT in deflate format:
+  // The C-string conversion truncates the deflate stream at its first NUL.
+  auto res = cli_.Put("/put", headers,
+                      "\170\234\013\010\015\001\0\001\361\0\372", "text/plain");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::BadRequest_400, res->status);
+  EXPECT_TRUE(res->body.empty());
+
+  // PUT in deflate format, including the stream ending and checksum:
   const char body[] = "\170\234\013\010\015\001\0\001\361\0\372";
-  auto res = cli_.Put("/put", headers, body, sizeof(body) - 1, "text/plain");
+  res = cli_.Put("/put", headers, body, sizeof(body) - 1, "text/plain");
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(StatusCode::OK_200, res->status);
