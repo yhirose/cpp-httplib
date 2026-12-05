@@ -16978,6 +16978,43 @@ TEST(ClientVulnerabilityTest, ZipBombWithoutContentLength) {
 }
 #endif
 
+#ifdef CPPHTTPLIB_BROTLI_SUPPORT
+// A zero limit leaves a stream unbounded, but a body of a few bytes must not
+// inflate past the default limit in a single read
+TEST(ClientVulnerabilityTest, BrotliBombInStreamWithoutPayloadLimit) {
+  std::string bomb(1024, '\0');
+  {
+    std::string body(CPPHTTPLIB_PAYLOAD_MAX_LENGTH + 1024 * 1024, 'A');
+    auto size = bomb.size();
+    ASSERT_TRUE(BrotliEncoderCompress(
+        5, BROTLI_DEFAULT_WINDOW, BROTLI_MODE_GENERIC, body.size(),
+        reinterpret_cast<const uint8_t *>(body.data()), &size,
+        reinterpret_cast<uint8_t *>(&bomb[0])));
+    bomb.resize(size);
+  }
+
+  Server svr;
+  svr.Get("/", [&](const Request &, Response &res) {
+    res.set_header("Content-Encoding", "br");
+    res.set_content(bomb, "text/plain");
+  });
+  auto port = svr.bind_to_any_port(HOST);
+  std::thread t([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_payload_max_length(0);
+  auto result = stream::Get(cli, "/");
+  ASSERT_TRUE(result.is_valid());
+  while (result.next()) {}
+  EXPECT_EQ(Error::ExceedMaxPayloadSize, result.read_error());
+}
+#endif
+
 TEST(HostAndPortPropertiesTest, NoSSL) {
   httplib::Client cli("www.google.com", 1234);
   ASSERT_EQ("www.google.com", cli.host());

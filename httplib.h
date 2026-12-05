@@ -17463,6 +17463,14 @@ inline ssize_t ClientImpl::StreamHandle::read_with_decompression(char *buf,
   constexpr size_t kDecompressionBufferSize = 8192;
   char compressed_buf[kDecompressionBufferSize];
 
+  auto limit = body_reader_.payload_max_length;
+  auto counted = decompressed_bytes_read_;
+  if (limit == 0) {
+    // The stream is unbounded, but one read holds all it inflates at once
+    limit = CPPHTTPLIB_PAYLOAD_MAX_LENGTH;
+    counted = 0;
+  }
+
   while (true) {
     auto n = detail::read_body_content(stream_, body_reader_, compressed_buf,
                                        sizeof(compressed_buf));
@@ -17474,10 +17482,7 @@ inline ssize_t ClientImpl::StreamHandle::read_with_decompression(char *buf,
         compressed_buf, static_cast<size_t>(n),
         [&](const char *data, size_t data_len) {
           decompress_buffer_.append(data, data_len);
-          auto limit = body_reader_.payload_max_length;
-          exceeded =
-              limit > 0 &&
-              decompressed_bytes_read_ + decompress_buffer_.size() > limit;
+          exceeded = limit > 0 && counted + decompress_buffer_.size() > limit;
           return !exceeded;
         });
 
