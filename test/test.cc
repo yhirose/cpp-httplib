@@ -347,6 +347,9 @@ TEST_F(UnixSocketTest, RedirectStaysOnSocket) {
     // An absolute Location naming the Host this client sends
     res.set_redirect("http://localhost" + pattern_);
   });
+  svr.Get("/upper", [&](const httplib::Request &, httplib::Response &res) {
+    res.set_redirect("http://LOCALHOST" + pattern_);
+  });
   svr.Get("/cross", [&](const httplib::Request &, httplib::Response &res) {
     res.set_redirect("http://" + other_path + pattern_);
   });
@@ -394,6 +397,13 @@ TEST_F(UnixSocketTest, RedirectStaysOnSocket) {
 
   // localhost is this client's own host
   res = cli.Get("/redirect");
+  ASSERT_TRUE(res) << "error: " << res.error();
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ(content_, res->body);
+  EXPECT_EQ("Bearer token", res->get_header_value("X-Auth"));
+
+  // in any case
+  res = cli.Get("/upper");
   ASSERT_TRUE(res) << "error: " << res.error();
   EXPECT_EQ(StatusCode::OK_200, res->status);
   EXPECT_EQ(content_, res->body);
