@@ -16100,8 +16100,9 @@ inline void Server::apply_ranges(const Request &req, Response &res,
                    "multipart/byteranges; boundary=" + boundary);
   }
 
-  auto type =
-      compress_ ? detail::encoding_type(req, res) : detail::EncodingType::None;
+  auto type = compress_ && !detail::is_partial_content(req, res)
+                  ? detail::encoding_type(req, res)
+                  : detail::EncodingType::None;
 
   if (res.body.empty()) {
     if (res.content_length_ > 0 && req.ranges.size() == 1 &&

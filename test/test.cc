@@ -9392,6 +9392,20 @@ TEST_F(ServerTest, GetWithRange5) {
   EXPECT_EQ(std::string("abcdef"), res->body);
 }
 
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+TEST_F(ServerTest, GetWithRangeAcceptEncoding) {
+  cli_.set_decompress(false);
+  auto res = cli_.Get("/with-range", Headers{{"Range", "bytes=1-3"},
+                                             {"Accept-Encoding", "gzip"}});
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::PartialContent_206, res->status);
+  EXPECT_EQ("bytes 1-3/7", res->get_header_value("Content-Range"));
+  EXPECT_EQ("3", res->get_header_value("Content-Length"));
+  EXPECT_EQ("bcd", res->body);
+  EXPECT_FALSE(res->has_header("Content-Encoding"));
+}
+#endif
+
 TEST_F(ServerTest, GetWithRangeOffsetGreaterThanContent) {
   auto res =
       cli_.Get("/with-range", Headers{{make_range_header({{10000, 20000}})}});
