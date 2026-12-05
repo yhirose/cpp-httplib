@@ -15975,6 +15975,12 @@ TEST(ContentEncodingTest, KnownEncodingWithoutSupportIsReported) {
     res.set_header("Content-Encoding", "GZIP");
   });
 
+  // "x-gzip" is equivalent to "gzip" (RFC 9110 8.4.1.3).
+  svr.Get("/x-gzipped", [&](const Request & /*req*/, Response &res) {
+    res.set_content(gzipped, "image/jpeg");
+    res.set_header("Content-Encoding", "x-gzip");
+  });
+
   thread t = thread([&]() { svr.listen(HOST, PORT); });
   auto se = detail::scope_exit([&] {
     svr.stop();
@@ -16025,6 +16031,34 @@ TEST(ContentEncodingTest, KnownEncodingWithoutSupportIsReported) {
 #else
     ASSERT_FALSE(res);
     EXPECT_EQ(Error::UnsupportedContentEncoding, res.error());
+#endif
+  }
+
+  {
+    auto res = cli.Get("/x-gzipped");
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+    ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+    EXPECT_EQ("Hello World!", res->body);
+#else
+    ASSERT_FALSE(res);
+    EXPECT_EQ(Error::UnsupportedContentEncoding, res.error());
+#endif
+  }
+
+  {
+    auto handle = cli.open_stream("GET", "/x-gzipped");
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+    ASSERT_TRUE(handle.is_valid());
+    std::string received;
+    char buf[256];
+    ssize_t n;
+    while ((n = handle.read(buf, sizeof(buf))) > 0) {
+      received.append(buf, static_cast<size_t>(n));
+    }
+    EXPECT_EQ("Hello World!", received);
+#else
+    EXPECT_FALSE(handle.is_valid());
+    EXPECT_EQ(Error::UnsupportedContentEncoding, handle.error);
 #endif
   }
 }

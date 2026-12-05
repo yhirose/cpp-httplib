@@ -9115,8 +9115,11 @@ inline bool zstd_decompressor::decompress(const char *data, size_t data_length,
 // Content codings are case-insensitive (RFC 9110 8.4.1). Matching them
 // case-sensitively would make a response labeled e.g. "GZIP" look like an
 // unknown coding, and its payload would be handed back still compressed.
+// "x-gzip" is the same coding under its older name, which a recipient should
+// treat as "gzip" (RFC 9110 8.4.1.3).
 inline bool is_zlib_encoding(const std::string &encoding) {
   return case_ignore::equal(encoding, "gzip") ||
+         case_ignore::equal(encoding, "x-gzip") ||
          case_ignore::equal(encoding, "deflate");
 }
 
