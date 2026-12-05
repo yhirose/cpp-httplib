@@ -4147,6 +4147,7 @@ public:
   virtual ~decompressor() = default;
 
   virtual bool is_valid() const = 0;
+  virtual bool is_finished() const = 0;
 
   typedef std::function<bool(const char *data, size_t data_len)> Callback;
   virtual bool decompress(const char *data, size_t data_length,
@@ -4181,6 +4182,7 @@ public:
   ~gzip_decompressor() override;
 
   bool is_valid() const override;
+  bool is_finished() const override;
 
   bool decompress(const char *data, size_t data_length,
                   Callback callback) override;
@@ -4191,6 +4193,7 @@ private:
   // starts with ID1 ID2, and anything else is ignored.
   enum class State { Inflating, MemberEnded, SawId1, Ignoring };
   State state_ = State::Inflating;
+  bool is_finished_ = false;
   z_stream strm_;
 };
 #endif
@@ -4214,6 +4217,7 @@ public:
   ~brotli_decompressor();
 
   bool is_valid() const override;
+  bool is_finished() const override;
 
   bool decompress(const char *data, size_t data_length,
                   Callback callback) override;
@@ -4243,12 +4247,14 @@ public:
   ~zstd_decompressor();
 
   bool is_valid() const override;
+  bool is_finished() const override;
 
   bool decompress(const char *data, size_t data_length,
                   Callback callback) override;
 
 private:
   ZSTD_DCtx *ctx_ = nullptr;
+  bool is_finished_ = false;
 };
 #endif
 
@@ -8889,6 +8895,8 @@ inline gzip_decompressor::~gzip_decompressor() { inflateEnd(&strm_); }
 
 inline bool gzip_decompressor::is_valid() const { return is_valid_; }
 
+inline bool gzip_decompressor::is_finished() const { return is_finished_; }
+
 inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
                                           Callback callback) {
   assert(is_valid_);
@@ -8945,6 +8953,7 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
       }
 
       ret = inflate(&strm_, Z_NO_FLUSH);
+      if (ret == Z_STREAM_END) { is_finished_ = true; }
 
       assert(ret != Z_STREAM_ERROR);
       switch (ret) {
@@ -9024,6 +9033,10 @@ inline brotli_decompressor::~brotli_decompressor() {
 
 inline bool brotli_decompressor::is_valid() const { return decoder_s; }
 
+inline bool brotli_decompressor::is_finished() const {
+  return decoder_r == BROTLI_DECODER_RESULT_SUCCESS;
+}
+
 inline bool brotli_decompressor::decompress(const char *data,
                                             size_t data_length,
                                             Callback callback) {
@@ -9094,6 +9107,8 @@ inline zstd_decompressor::~zstd_decompressor() { ZSTD_freeDCtx(ctx_); }
 
 inline bool zstd_decompressor::is_valid() const { return ctx_ != nullptr; }
 
+inline bool zstd_decompressor::is_finished() const { return is_finished_; }
+
 inline bool zstd_decompressor::decompress(const char *data, size_t data_length,
                                           Callback callback) {
   std::array<char, CPPHTTPLIB_COMPRESSION_BUFSIZ> buff{};
@@ -9104,6 +9119,7 @@ inline bool zstd_decompressor::decompress(const char *data, size_t data_length,
     size_t const remaining = ZSTD_decompressStream(ctx_, &output, &input);
 
     if (ZSTD_isError(remaining)) { return false; }
+    is_finished_ = remaining == 0;
 
     if (!callback(buff.data(), output.pos)) { return false; }
   }
@@ -9651,7 +9667,12 @@ bool prepare_content_receiver(T &x, int &status,
                 return receiver(buf2, n2, off, len);
               });
         };
-        return callback(std::move(out));
+        if (!callback(std::move(out))) { return false; }
+        if (!decompressor->is_finished()) {
+          status = StatusCode::BadRequest_400;
+          return false;
+        }
+        return true;
       } else {
         status = StatusCode::InternalServerError_500;
         return false;
@@ -17478,7 +17499,15 @@ inline ssize_t ClientImpl::StreamHandle::read_with_decompression(char *buf,
     auto n = detail::read_body_content(stream_, body_reader_, compressed_buf,
                                        sizeof(compressed_buf));
 
-    if (n <= 0) { return n; }
+    if (n <= 0) {
+      if (n == 0 && !decompressor_->is_finished()) {
+        if (!body_reader_.has_error()) {
+          body_reader_.last_error = Error::Read;
+        }
+        return -1;
+      }
+      return n;
+    }
 
     auto exceeded = false;
     bool decompress_ok = decompressor_->decompress(
