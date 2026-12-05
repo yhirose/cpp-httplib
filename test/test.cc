@@ -9926,8 +9926,8 @@ TEST_F(ServerTest, PutContentWithDeflate) {
   Headers headers;
   headers.emplace("Content-Encoding", "deflate");
   // PUT in deflate format:
-  auto res = cli_.Put("/put", headers,
-                      "\170\234\013\010\015\001\0\001\361\0\372", "text/plain");
+  const char body[] = "\170\234\013\010\015\001\0\001\361\0\372";
+  auto res = cli_.Put("/put", headers, body, sizeof(body) - 1, "text/plain");
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(StatusCode::OK_200, res->status);

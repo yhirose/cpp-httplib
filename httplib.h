@@ -4147,11 +4147,11 @@ public:
   virtual ~decompressor() = default;
 
   virtual bool is_valid() const = 0;
-  virtual bool is_finished() const = 0;
 
   typedef std::function<bool(const char *data, size_t data_len)> Callback;
   virtual bool decompress(const char *data, size_t data_length,
                           Callback callback) = 0;
+  virtual bool is_finished() const = 0;
 };
 
 class nocompressor final : public compressor {
