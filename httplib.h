@@ -4187,11 +4187,10 @@ public:
 
 private:
   bool is_valid_ = false;
-  // RFC 1952 2.2: a gzip body is a series of members. Once one ends, the bytes
-  // after it either start another one or are ignored.
-  bool member_ended_ = false;
-  bool ignore_rest_ = false;
-  size_t next_id_bytes_ = 0; // bytes of the next member's ID1 ID2 seen so far
+  // RFC 1952 2.2: a gzip body is a series of members. After one ends, the next
+  // starts with ID1 ID2, and anything else is ignored.
+  enum class State { Inflating, MemberEnded, SawId1, Ignoring };
+  State state_ = State::Inflating;
   z_stream strm_;
 };
 #endif
@@ -8894,7 +8893,7 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
                                           Callback callback) {
   assert(is_valid_);
 
-  if (ignore_rest_) { return true; }
+  if (state_ == State::Ignoring) { return true; }
 
   auto ret = Z_OK;
 
@@ -8914,22 +8913,21 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
       strm_.avail_out = static_cast<uInt>(buff.size());
       strm_.next_out = reinterpret_cast<Bytef *>(buff.data());
 
-      if (member_ended_) {
-        // Another member starts with ID1 ID2, which may come split across
-        // calls. Anything else after a member is ignored, as it always was.
+      if (state_ != State::Inflating) {
         static const Bytef id[] = {0x1f, 0x8b};
-        while (next_id_bytes_ < sizeof(id) && strm_.avail_in > 0) {
-          if (*strm_.next_in != id[next_id_bytes_]) {
-            ignore_rest_ = true;
-            return true;
-          }
-          next_id_bytes_++;
-          strm_.next_in++;
-          strm_.avail_in--;
+        auto i = state_ == State::MemberEnded ? 0 : 1;
+        if (*strm_.next_in != id[i]) {
+          state_ = State::Ignoring;
+          return true;
         }
-        if (next_id_bytes_ < sizeof(id) || strm_.avail_in == 0) { continue; }
+        strm_.next_in++;
+        strm_.avail_in--;
+        if (i == 0) {
+          state_ = State::SawId1;
+          continue;
+        }
 
-        // Hand the ID bytes taken above to inflate before the rest
+        // The ID bytes may have come split across calls, so feed them from id
         inflateReset(&strm_);
         auto next_in = strm_.next_in;
         auto avail_in = strm_.avail_in;
@@ -8938,12 +8936,12 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
         ret = inflate(&strm_, Z_NO_FLUSH);
         strm_.next_in = next_in;
         strm_.avail_in = avail_in;
-        member_ended_ = false;
-        next_id_bytes_ = 0;
+        state_ = State::Inflating;
         if (ret != Z_OK) {
           inflateEnd(&strm_);
           return false;
         }
+        continue;
       }
 
       ret = inflate(&strm_, Z_NO_FLUSH);
@@ -8960,7 +8958,7 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
       }
 
       if (ret == Z_STREAM_END) {
-        member_ended_ = true;
+        state_ = State::MemberEnded;
         ret = Z_OK;
       }
     }
