@@ -16063,6 +16063,39 @@ TEST(ContentEncodingTest, KnownEncodingWithoutSupportIsReported) {
   }
 }
 
+// The server reads "x-gzip" on a request body as "gzip" too (RFC 9110 8.4.1.3).
+TEST(ContentEncodingTest, XGzipRequestBodyIsDecoded) {
+  const std::string gzipped(GZIPPED_HELLO_WORLD, sizeof(GZIPPED_HELLO_WORLD));
+
+  Server svr;
+
+  svr.Post("/echo", [&](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port("localhost");
+  auto t = std::thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  Client cli("localhost", port);
+
+  Headers headers = {{"Content-Encoding", "x-gzip"}};
+  auto res = cli.Post("/echo", headers, gzipped, "text/plain");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("Hello World!", res->body);
+#else
+  EXPECT_EQ(StatusCode::UnsupportedMediaType_415, res->status);
+#endif
+}
+
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 // A handler serving pre-compressed content (e.g. build-time gzipped static
 // assets) sets Content-Encoding itself. The server used to pick a coding from
