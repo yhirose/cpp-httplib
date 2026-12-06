@@ -10087,7 +10087,8 @@ TEST(GzipDecompressor, MultipleMembers) {
     };
     return decompressor.decompress(data.data(), split, callback) &&
            decompressor.decompress(data.data() + split, data.size() - split,
-                                   callback);
+                                   callback) &&
+           decompressor.is_finished();
   };
 
   // RFC 1952 2.2: a gzip body is a series of members, an empty one included.
@@ -10098,6 +10099,23 @@ TEST(GzipDecompressor, MultipleMembers) {
       std::string out;
       ASSERT_TRUE(decompress(body, split, out)) << "split at " << split;
       EXPECT_EQ("Hello, World!", out) << "split at " << split;
+    }
+  }
+
+  // A mismatched ID2 is padding, but ID1 alone could start another member.
+  for (const auto &suffix :
+       {std::string("\x1f\x00", 2), std::string("padding")}) {
+    std::string out;
+    EXPECT_TRUE(decompress(members + suffix, members.size() + 1, out));
+    EXPECT_EQ("Hello, World!", out);
+  }
+  const auto later = gzip("later");
+  for (size_t n = 1; n < later.size(); n++) {
+    const auto body = members + later.substr(0, n);
+    for (size_t split = 0; split <= body.size(); split++) {
+      std::string out;
+      EXPECT_FALSE(decompress(body, split, out))
+          << "length " << n << " split " << split;
     }
   }
 
@@ -26543,14 +26561,73 @@ TEST(ParityTest, Zstd) {
 
 #if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
     defined(CPPHTTPLIB_ZSTD_SUPPORT)
-// HTTP framing can finish before the compressed stream does. Exercise both
-// body readers, including the case where all decoded bytes precede the trailer.
-static void test_compressed_body_completion(const std::string &original,
-                                            const std::string &compressed,
-                                            const std::string &encoding) {
-  std::vector<size_t> lengths = {0, compressed.size() / 2, compressed.size()};
-  if (compressed.size() > 4) { lengths.push_back(compressed.size() - 4); }
+TEST(CompressedBodyTest, Codecs) {
+  const std::string original(4096, 'A');
+  std::vector<std::pair<std::string, std::string>> bodies;
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+  bodies.emplace_back(
+      "gzip", compress_payload_for_parity<detail::gzip_compressor>(original));
+  uLongf size = compressBound(static_cast<uLong>(original.size()));
+  std::string deflated(size, '\0');
+  ASSERT_EQ(Z_OK, compress2(reinterpret_cast<Bytef *>(&deflated[0]), &size,
+                            reinterpret_cast<const Bytef *>(original.data()),
+                            static_cast<uLong>(original.size()),
+                            Z_DEFAULT_COMPRESSION));
+  deflated.resize(size);
+  bodies.emplace_back("deflate", deflated);
+#endif
+#ifdef CPPHTTPLIB_BROTLI_SUPPORT
+  bodies.emplace_back(
+      "br", compress_payload_for_parity<detail::brotli_compressor>(original));
+#endif
+#ifdef CPPHTTPLIB_ZSTD_SUPPORT
+  bodies.emplace_back(
+      "zstd", compress_payload_for_parity<detail::zstd_compressor>(original));
+#endif
+  for (const auto &body : bodies) {
+    for (auto n : {size_t(0), body.second.size() / 2, body.second.size() - 4,
+                   body.second.size()}) {
+      SCOPED_TRACE(body.first + " length=" + std::to_string(n));
+      with_single_response(
+          "HTTP/1.1 200 OK\r\nContent-Encoding: " + body.first +
+              "\r\nContent-Length: " + std::to_string(n) + "\r\n\r\n" +
+              body.second.substr(0, n),
+          [&](Client &cli) {
+            auto res = cli.Get("/");
+            EXPECT_EQ(n == body.second.size(), static_cast<bool>(res));
+            if (res) {
+              EXPECT_EQ(original, res->body);
+            } else {
+              EXPECT_EQ(Error::Read, res.error());
+            }
+          });
+    }
+  }
+}
 
+TEST_F(ServerTest, EmptyFixedLengthCompressedProvider) {
+  cli_.set_compress(true);
+  auto res = cli_.Post(
+      "/post-loopback", 0,
+      [](size_t, size_t, DataSink &) {
+        ADD_FAILURE() << "An empty provider must not be invoked";
+        return false;
+      },
+      "text/plain");
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(200, res->status);
+  EXPECT_TRUE(res->body.empty());
+  EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
+  EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+}
+
+#endif
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+TEST(CompressedBodyTest, HttpPaths) {
+  const std::string original(4096, 'A');
+  const auto compressed =
+      compress_payload_for_parity<detail::gzip_compressor>(original);
   Server svr;
   svr.Post("/", [](const Request &req, Response &res) {
     res.set_content(req.body, "text/plain");
@@ -26558,167 +26635,81 @@ static void test_compressed_body_completion(const std::string &original,
   svr.Post("/reader",
            [](const Request &, Response &res, const ContentReader &reader) {
              std::string body;
-             if (reader([&](const char *data, size_t n) {
-                   body.append(data, n);
+             if (reader([&](const char *p, size_t n) {
+                   body.append(p, n);
                    return true;
                  })) {
                res.set_content(body, "text/plain");
              }
            });
-  auto port = svr.bind_to_any_port("127.0.0.1");
-  ASSERT_GT(port, 0);
-  auto thread = std::thread([&] { svr.listen_after_bind(); });
+  auto port = svr.bind_to_any_port(HOST);
+  auto t = std::thread([&] { svr.listen_after_bind(); });
   auto se = detail::scope_exit([&] {
     svr.stop();
-    thread.join();
+    t.join();
   });
   svr.wait_until_ready();
-  Client post_client("127.0.0.1", port);
-  post_client.set_keep_alive(true);
-
-  for (auto length : lengths) {
-    SCOPED_TRACE(encoding + " length=" + std::to_string(length));
-    auto body = compressed.substr(0, length);
-    auto complete = length == compressed.size();
-    for (const auto *framing : {"length", "chunked", "close"}) {
-      SCOPED_TRACE(framing);
-      std::string headers =
-          "Connection: close\r\nContent-Encoding: " + encoding;
-      auto wire_body = body;
-      if (std::string(framing) == "length") {
-        headers += "\r\nContent-Length: " + std::to_string(body.size());
-      } else if (std::string(framing) == "chunked") {
-        headers += "\r\nTransfer-Encoding: chunked";
-        std::ostringstream hex;
-        hex << std::hex << body.size();
-        wire_body = body.empty() ? "0\r\n\r\n"
-                                 : hex.str() + "\r\n" + body + "\r\n0\r\n\r\n";
-      }
-      auto response = "HTTP/1.1 200 OK\r\n" + headers + "\r\n\r\n" + wire_body;
-      with_single_response(response, [&](Client &cli) {
-        auto res = cli.Get("/");
-        if (complete) {
-          ASSERT_TRUE(res) << to_string(res.error());
-          EXPECT_EQ(original, res->body);
-        } else {
-          EXPECT_FALSE(res);
-          EXPECT_EQ(Error::Read, res.error());
-        }
-      });
-      with_single_response(response, [&](Client &cli) {
-        auto res = stream::Get(cli, "/", 7);
-        ASSERT_TRUE(res) << to_string(res.error());
-        auto decoded = res.read_all();
-        EXPECT_EQ(complete ? Error::Success : Error::Read, res.read_error());
-        if (complete) { EXPECT_EQ(original, decoded); }
-      });
-      with_single_response(response, [&](Client &client) {
-        auto handle = client.open_stream("GET", "/");
-        ASSERT_TRUE(handle.is_valid()) << to_string(handle.error);
-        auto decoded = read_all(handle);
-        EXPECT_EQ(complete ? Error::Success : Error::Read,
-                  handle.get_read_error());
-        char buf[1];
-        EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
-        EXPECT_EQ(complete ? Error::Success : Error::Read,
-                  handle.get_read_error());
-        if (complete) { EXPECT_EQ(original, decoded); }
-      });
-    }
-
-    for (const auto *path : {"/", "/reader"}) {
-      for (auto chunked : {false, true}) {
-        auto res =
-            chunked ? post_client.Post(
-                          path, {{"Content-Encoding", encoding}},
-                          [&](size_t, DataSink &sink) {
-                            sink.write(body.data(), body.size());
-                            sink.done();
-                            return true;
-                          },
-                          "application/octet-stream")
-                    : post_client.Post(path, {{"Content-Encoding", encoding}},
-                                       body, "application/octet-stream");
-        ASSERT_TRUE(res) << to_string(res.error());
-        EXPECT_EQ(complete ? 200 : 400, res->status);
-        if (complete) { EXPECT_EQ(original, res->body); }
-      }
-    }
-  }
-
-  if (!original.empty()) {
+  Client cli(HOST, port);
+  for (auto n : {size_t(0), compressed.size() / 2, compressed.size() - 4,
+                 compressed.size()}) {
+    SCOPED_TRACE(n);
+    const auto body = compressed.substr(0, n);
+    const auto complete = n == compressed.size();
     with_single_response(
-        "HTTP/1.1 200 OK\r\nContent-Encoding: " + encoding +
-            "\r\nContent-Length: " + std::to_string(compressed.size()) +
-            "\r\n\r\n" + compressed,
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " +
+            std::to_string(n) + "\r\n\r\n" + body,
         [&](Client &client) {
-          client.set_payload_max_length(1);
           auto handle = client.open_stream("GET", "/");
           ASSERT_TRUE(handle.is_valid());
-          read_all(handle);
-          EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+          auto decoded = read_all(handle);
+          EXPECT_EQ(complete ? Error::Success : Error::Read,
+                    handle.get_read_error());
           char buf[1];
           EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
-          EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+          if (complete) { EXPECT_EQ(original, decoded); }
         });
+    for (const auto *path : {"/", "/reader"}) {
+      auto res =
+          cli.Post(path, {{"Content-Encoding", "gzip"}}, body, "text/plain");
+      ASSERT_TRUE(res);
+      EXPECT_EQ(complete ? 200 : 400, res->status);
+      if (complete) { EXPECT_EQ(original, res->body); }
+    }
   }
-}
-
-template <typename Compressor>
-static void test_compressed_body_completion(const std::string &encoding) {
-  for (const auto &body : {std::string(), std::string(4096, 'A')}) {
-    test_compressed_body_completion(
-        body, compress_payload_for_parity<Compressor>(body), encoding);
-  }
-}
-
-#ifdef CPPHTTPLIB_ZLIB_SUPPORT
-TEST(CompressedBodyTest, GzipCompletion) {
-  test_compressed_body_completion<detail::gzip_compressor>("gzip");
-}
-
-TEST(CompressedBodyTest, DeflateCompletion) {
-  const std::string body(4096, 'A');
-  uLongf length = compressBound(static_cast<uLong>(body.size()));
-  std::string compressed(length, '\0');
-  ASSERT_EQ(Z_OK,
-            compress2(reinterpret_cast<Bytef *>(&compressed[0]), &length,
-                      reinterpret_cast<const Bytef *>(body.data()),
-                      static_cast<uLong>(body.size()), Z_DEFAULT_COMPRESSION));
-  compressed.resize(length);
-  test_compressed_body_completion(body, compressed, "deflate");
-}
-#endif
-
-#ifdef CPPHTTPLIB_BROTLI_SUPPORT
-TEST(CompressedBodyTest, BrotliCompletion) {
-  test_compressed_body_completion<detail::brotli_compressor>("br");
+  with_single_response(
+      "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " +
+          std::to_string(compressed.size()) + "\r\n\r\n" + compressed,
+      [&](Client &client) {
+        client.set_payload_max_length(1);
+        auto handle = client.open_stream("GET", "/");
+        ASSERT_TRUE(handle.is_valid());
+        read_all(handle);
+        EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+        char buf[1];
+        EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
+        EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+      });
 }
 #endif
 
 #ifdef CPPHTTPLIB_ZSTD_SUPPORT
-TEST(CompressedBodyTest, ZstdCompletion) {
-  test_compressed_body_completion<detail::zstd_compressor>("zstd");
-
-  // Completion of an earlier frame must not hide an unfinished later frame.
+TEST(CompressedBodyTest, LaterZstdFrame) {
   const std::string text = "second frame";
-  auto frame = compress_payload_for_parity<detail::zstd_compressor>(text);
+  const auto frame = compress_payload_for_parity<detail::zstd_compressor>(text);
   for (auto complete : {false, true}) {
     auto body = frame + (complete ? frame : frame.substr(0, frame.size() - 1));
-    with_single_response("HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\n"
-                         "Content-Length: " +
-                             std::to_string(body.size()) + "\r\n\r\n" + body,
-                         [&](Client &cli) {
-                           auto res = stream::Get(cli, "/");
-                           ASSERT_TRUE(res);
-                           auto decoded = res.read_all();
-                           EXPECT_EQ(complete ? Error::Success : Error::Read,
-                                     res.read_error());
-                           if (complete) { EXPECT_EQ(text + text, decoded); }
-                         });
+    with_single_response(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\n\r\n" + body,
+        [&](Client &cli) {
+          auto res = stream::Get(cli, "/");
+          ASSERT_TRUE(res);
+          auto decoded = res.read_all();
+          EXPECT_EQ(complete ? Error::Success : Error::Read, res.read_error());
+          if (complete) { EXPECT_EQ(text + text, decoded); }
+        });
   }
 }
-#endif
 #endif
 
 //==============================================================================

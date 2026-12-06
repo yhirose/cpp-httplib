@@ -4193,7 +4193,6 @@ private:
   // starts with ID1 ID2, and anything else is ignored.
   enum class State { Inflating, MemberEnded, SawId1, Ignoring };
   State state_ = State::Inflating;
-  bool is_finished_ = false;
   z_stream strm_;
 };
 #endif
@@ -8895,7 +8894,10 @@ inline gzip_decompressor::~gzip_decompressor() { inflateEnd(&strm_); }
 
 inline bool gzip_decompressor::is_valid() const { return is_valid_; }
 
-inline bool gzip_decompressor::is_finished() const { return is_finished_; }
+inline bool gzip_decompressor::is_finished() const {
+  // A lone ID1 byte can still be the start of an incomplete next member.
+  return state_ == State::MemberEnded || state_ == State::Ignoring;
+}
 
 inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
                                           Callback callback) {
@@ -8971,10 +8973,7 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
       }
     }
 
-    if (ret != Z_OK) {
-      if (ret != Z_STREAM_END) { return false; }
-      is_finished_ = true;
-    }
+    if (ret != Z_OK && ret != Z_STREAM_END) { return false; }
 
   } while (data_length > 0);
 
@@ -18240,7 +18239,7 @@ ClientImpl::send_with_content_provider_and_receiver(
   if (enc.first && !content_provider_without_length) {
     auto &compressor = enc.first;
 
-    if (content_provider) {
+    if (content_provider && content_length > 0) {
       auto ok = true;
       auto finished = false;
       size_t offset = 0;
