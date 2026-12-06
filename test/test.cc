@@ -1410,8 +1410,8 @@ TEST(HttpDateTest, FileMtimeIsLocaleIndependent) {
   const char *cur = std::setlocale(LC_TIME, nullptr);
   std::string saved = cur ? cur : "C";
 
-  const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8",
-                           "fr_FR.utf8", "ja_JP.UTF-8", "ja_JP.utf8"};
+  const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8",
+                           "fr_FR.utf8",  "ja_JP.UTF-8", "ja_JP.utf8"};
   bool switched = false;
   for (const auto loc : locales) {
     if (std::setlocale(LC_TIME, loc) != nullptr) {
