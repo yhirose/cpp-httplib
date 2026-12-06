@@ -5396,7 +5396,9 @@ inline void SSEParser::parse_line(const std::string &line) {
     // An event without a data field is not dispatched
     if (has_data_ && on_event_) { on_event_(msg_); }
 
-    msg_.clear();
+    // Keep the last event ID for subsequent events in this stream.
+    msg_.event = "message";
+    msg_.data.clear();
     has_data_ = false;
     has_id_ = false;
     return;

@@ -27725,6 +27725,17 @@ TEST(SSEParserTest, EventIdHandling) {
   EXPECT_EQ(r.ids, std::vector<std::string>{"12345"});
 }
 
+TEST(SSEParserTest, EventWithoutIdInheritsLastId) {
+  auto r = sse_parse(std::vector<std::string>{
+      "id: 42\nevent: update\ndata: first\n\n", "data: second\n\n"});
+  ASSERT_EQ(r.events.size(), 2u);
+  EXPECT_EQ(r.events[0].id, "42");
+  EXPECT_EQ(r.events[1].id, "42");
+  EXPECT_EQ(r.events[1].event, "message");
+  EXPECT_EQ(r.events[1].data, "second");
+  EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
+}
+
 TEST(SSEParserTest, EmptyEventId) {
   auto r = sse_parse("id:\ndata: test\n\n");
   ASSERT_EQ(r.events.size(), 1u);
@@ -27823,16 +27834,19 @@ TEST(SSEParserTest, EmptyEventTypeIsMessage) {
 }
 
 TEST(SSEParserTest, EventWithoutDataReportsId) {
-  auto r = sse_parse("id: 42\n\n");
-  EXPECT_TRUE(r.events.empty());
+  auto r = sse_parse("id: 42\n\ndata: next\n\n");
+  ASSERT_EQ(r.events.size(), 1u);
+  EXPECT_EQ(r.events[0].id, "42");
   EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
 }
 
 TEST(SSEParserTest, EmptyEventIdClearsId) {
-  auto r = sse_parse("id: 1\ndata: first\n\nid:\ndata: second\n\n");
-  ASSERT_EQ(r.events.size(), 2u);
+  auto r = sse_parse("id: 1\ndata: first\n\nid:\ndata: second\n\n"
+                     "data: third\n\n");
+  ASSERT_EQ(r.events.size(), 3u);
   EXPECT_EQ(r.events[0].id, "1");
   EXPECT_EQ(r.events[1].id, "");
+  EXPECT_EQ(r.events[2].id, "");
   EXPECT_EQ(r.ids, (std::vector<std::string>{"1", ""}));
 }
 
