@@ -26620,7 +26620,9 @@ static void test_compressed_body_completion(const std::string &original,
         EXPECT_EQ(complete ? Error::Success : Error::Read,
                   handle.get_read_error());
         char buf[1];
-        EXPECT_EQ(complete ? 0 : -1, handle.read(buf, sizeof(buf)));
+        EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
+        EXPECT_EQ(complete ? Error::Success : Error::Read,
+                  handle.get_read_error());
         if (complete) { EXPECT_EQ(original, decoded); }
       });
     }
@@ -26643,6 +26645,23 @@ static void test_compressed_body_completion(const std::string &original,
         if (complete) { EXPECT_EQ(original, res->body); }
       }
     }
+  }
+
+  if (!original.empty()) {
+    with_single_response(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: " + encoding +
+            "\r\nContent-Length: " + std::to_string(compressed.size()) +
+            "\r\n\r\n" + compressed,
+        [&](Client &client) {
+          client.set_payload_max_length(1);
+          auto handle = client.open_stream("GET", "/");
+          ASSERT_TRUE(handle.is_valid());
+          read_all(handle);
+          EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+          char buf[1];
+          EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
+          EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+        });
   }
 }
 

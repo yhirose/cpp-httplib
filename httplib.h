@@ -17500,10 +17500,9 @@ inline ssize_t ClientImpl::StreamHandle::read_with_decompression(char *buf,
                                        sizeof(compressed_buf));
 
     if (n <= 0) {
-      if (n == 0 && !decompressor_->is_finished()) {
-        if (!body_reader_.has_error()) {
-          body_reader_.last_error = Error::Read;
-        }
+      if (n == 0 && !decompressor_->is_finished() &&
+          !body_reader_.has_error()) {
+        body_reader_.last_error = Error::Read;
         return -1;
       }
       return n;
