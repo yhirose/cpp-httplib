@@ -1401,37 +1401,6 @@ TEST(ParseAcceptHeaderTest, QualityValueLocaleIndependence) {
   std::setlocale(LC_NUMERIC, saved.c_str());
 }
 
-TEST(HttpDateTest, FileMtimeIsLocaleIndependent) {
-  // RFC 9110 Section 5.6.7 fixes the day and month names of an HTTP-date to
-  // their English abbreviations. strftime() spells them through LC_TIME, so
-  // an application that has called setlocale(LC_ALL, "") would make the file
-  // server send a Last-Modified no client can parse, carrying non-ASCII bytes
-  // in a header value in many locales.
-  const char *cur = std::setlocale(LC_TIME, nullptr);
-  std::string saved = cur ? cur : "C";
-
-  const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8",
-                           "fr_FR.utf8",  "ja_JP.UTF-8", "ja_JP.utf8"};
-  bool switched = false;
-  for (const auto loc : locales) {
-    if (std::setlocale(LC_TIME, loc) != nullptr) {
-      switched = true;
-      break;
-    }
-  }
-  if (!switched) {
-    std::setlocale(LC_TIME, saved.c_str());
-    GTEST_SKIP() << "no non-English LC_TIME locale available on this host";
-  }
-
-  // The example date of RFC 9110 Section 5.6.7.
-  auto date = detail::file_mtime_to_http_date(static_cast<time_t>(784111777));
-  std::setlocale(LC_TIME, saved.c_str());
-
-  EXPECT_EQ("Sun, 06 Nov 1994 08:49:37 GMT", date);
-  EXPECT_EQ(static_cast<time_t>(784111777), detail::parse_http_date(date));
-}
-
 TEST(ParseAcceptHeaderTest, InvalidCases) {
   std::vector<std::string> result;
 
@@ -27516,6 +27485,76 @@ TEST(ETagTest, ExtremeLargeDateValues) {
   auto res_ifrange = cli.Get(std::string("/static/") + fname, h_ifrange_large);
   ASSERT_TRUE(res_ifrange);
   EXPECT_EQ(200, res_ifrange->status);
+
+  svr.stop();
+  t.join();
+  std::remove(fname);
+}
+
+TEST(ETagTest, LastModifiedIsLocaleIndependent) {
+  using namespace httplib;
+
+  // RFC 9110 Section 5.6.7 fixes the day and month names of an HTTP-date to
+  // their English abbreviations, so an application that has called
+  // setlocale(LC_ALL, "") must not make the file server spell them through
+  // LC_TIME: the value would stop being an HTTP-date, and in many locales it
+  // would carry non-ASCII bytes in a header value.
+  const char *cur = std::setlocale(LC_TIME, nullptr);
+  struct LocaleGuard {
+    std::string saved;
+    ~LocaleGuard() { std::setlocale(LC_TIME, saved.c_str()); }
+  } guard{cur ? cur : "C"};
+
+  const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8",
+                           "fr_FR.utf8",  "ja_JP.UTF-8", "ja_JP.utf8"};
+  bool switched = false;
+  for (const auto loc : locales) {
+    if (std::setlocale(LC_TIME, loc) != nullptr) {
+      switched = true;
+      break;
+    }
+  }
+  if (!switched) {
+    GTEST_SKIP() << "no non-English LC_TIME locale available on this host";
+  }
+
+  const char *fname = "last_modified_locale.txt";
+  {
+    std::ofstream ofs(fname);
+    ofs << "last-modified-locale";
+    ASSERT_TRUE(ofs.good());
+  }
+
+  Server svr;
+  svr.set_mount_point("/static", ".");
+  auto t = std::thread([&]() { svr.listen(HOST, PORT); });
+  svr.wait_until_ready();
+
+  Client cli(HOST, PORT);
+
+  auto res = cli.Get(std::string("/static/") + fname);
+  ASSERT_TRUE(res);
+  ASSERT_EQ(200, res->status);
+
+  auto last_modified = res->get_header_value("Last-Modified");
+  ASSERT_GE(last_modified.size(), 4U);
+  for (auto c : last_modified) {
+    EXPECT_LT(static_cast<unsigned char>(c), 0x80u) << last_modified;
+  }
+  EXPECT_EQ(',', last_modified[3]) << last_modified;
+  EXPECT_EQ("GMT", last_modified.substr(last_modified.size() - 3))
+      << last_modified;
+
+  // A client that echoes the value back has to be understood again.
+  Headers if_modified_since = {{"If-Modified-Since", last_modified}};
+  auto res_ims = cli.Get(std::string("/static/") + fname, if_modified_since);
+  ASSERT_TRUE(res_ims);
+  EXPECT_EQ(304, res_ims->status);
+
+  Headers if_range = {{"Range", "bytes=0-3"}, {"If-Range", last_modified}};
+  auto res_range = cli.Get(std::string("/static/") + fname, if_range);
+  ASSERT_TRUE(res_range);
+  EXPECT_EQ(206, res_range->status);
 
   svr.stop();
   t.join();
