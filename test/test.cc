@@ -27494,11 +27494,6 @@ TEST(ETagTest, ExtremeLargeDateValues) {
 TEST(ETagTest, LastModifiedIsLocaleIndependent) {
   using namespace httplib;
 
-  // RFC 9110 Section 5.6.7 fixes the day and month names of an HTTP-date to
-  // their English abbreviations, so an application that has called
-  // setlocale(LC_ALL, "") must not make the file server spell them through
-  // LC_TIME: the value would stop being an HTTP-date, and in many locales it
-  // would carry non-ASCII bytes in a header value.
   const char *cur = std::setlocale(LC_TIME, nullptr);
   struct LocaleGuard {
     std::string saved;

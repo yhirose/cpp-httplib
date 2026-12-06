@@ -5858,9 +5858,7 @@ inline std::string compute_etag(const FileStat &fs,
 // 08:49:37 GMT" This implementation is defensive: it validates `mtime`, checks
 // return values from `gmtime_r`/`gmtime_s`, and bounds-checks the result.
 inline std::string file_mtime_to_http_date(time_t mtime) {
-  // The day and month names belong to the grammar, so they are spelled out
-  // here instead of coming from strftime("%a"/"%b"), which translates them
-  // through LC_TIME once an embedder calls setlocale(LC_ALL, "").
+  // Not strftime: %a and %b follow LC_TIME.
   static const char *const day_names[] = {"Sun", "Mon", "Tue", "Wed",
                                           "Thu", "Fri", "Sat"};
   static const char *const month_names[] = {"Jan", "Feb", "Mar", "Apr",
@@ -5882,9 +5880,10 @@ inline std::string file_mtime_to_http_date(time_t mtime) {
   }
 
   char buf[64];
-  auto len = snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
+  auto len = snprintf(buf, sizeof(buf), "%s, %02d %s %04lld %02d:%02d:%02d GMT",
                       day_names[tm_buf.tm_wday], tm_buf.tm_mday,
-                      month_names[tm_buf.tm_mon], tm_buf.tm_year + 1900,
+                      month_names[tm_buf.tm_mon],
+                      static_cast<long long>(tm_buf.tm_year) + 1900,
                       tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
   if (len <= 0 || static_cast<size_t>(len) >= sizeof(buf)) {
     return std::string();
