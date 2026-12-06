@@ -26594,9 +26594,10 @@ TEST(CompressedBodyTest, Codecs) {
               body.second.substr(0, n),
           [&](Client &cli) {
             auto res = cli.Get("/");
-            EXPECT_EQ(n == body.second.size(), static_cast<bool>(res));
+            EXPECT_EQ(n == 0 || n == body.second.size(),
+                      static_cast<bool>(res));
             if (res) {
-              EXPECT_EQ(original, res->body);
+              EXPECT_EQ(n == 0 ? std::string() : original, res->body);
             } else {
               EXPECT_EQ(Error::Read, res.error());
             }
@@ -26654,7 +26655,8 @@ TEST(CompressedBodyTest, HttpPaths) {
                  compressed.size()}) {
     SCOPED_TRACE(n);
     const auto body = compressed.substr(0, n);
-    const auto complete = n == compressed.size();
+    const auto complete = n == 0 || n == compressed.size();
+    const auto expected = n == 0 ? std::string() : original;
     with_single_response(
         "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " +
             std::to_string(n) + "\r\n\r\n" + body,
@@ -26666,14 +26668,14 @@ TEST(CompressedBodyTest, HttpPaths) {
                     handle.get_read_error());
           char buf[1];
           EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
-          if (complete) { EXPECT_EQ(original, decoded); }
+          if (complete) { EXPECT_EQ(expected, decoded); }
         });
     for (const auto *path : {"/", "/reader"}) {
       auto res =
           cli.Post(path, {{"Content-Encoding", "gzip"}}, body, "text/plain");
       ASSERT_TRUE(res);
       EXPECT_EQ(complete ? 200 : 400, res->status);
-      if (complete) { EXPECT_EQ(original, res->body); }
+      if (complete) { EXPECT_EQ(expected, res->body); }
     }
   }
   with_single_response(

@@ -9652,8 +9652,10 @@ bool prepare_content_receiver(T &x, int &status,
     if (decompressor) {
       if (decompressor->is_valid()) {
         size_t decompressed_size = 0;
+        bool received = false;
         ContentReceiverWithProgress out = [&](const char *buf, size_t n,
                                               size_t off, size_t len) {
+          if (n > 0) { received = true; }
           return decompressor->decompress(
               buf, n, [&](const char *buf2, size_t n2) {
                 // Guard against zip-bomb: check
@@ -9669,7 +9671,7 @@ bool prepare_content_receiver(T &x, int &status,
               });
         };
         if (!callback(std::move(out))) { return false; }
-        if (!decompressor->is_finished()) {
+        if (received && !decompressor->is_finished()) {
           status = StatusCode::BadRequest_400;
           return false;
         }
@@ -17501,8 +17503,8 @@ inline ssize_t ClientImpl::StreamHandle::read_with_decompression(char *buf,
                                        sizeof(compressed_buf));
 
     if (n <= 0) {
-      if (n == 0 && !decompressor_->is_finished() &&
-          !body_reader_.has_error()) {
+      if (n == 0 && body_reader_.bytes_read > 0 &&
+          !decompressor_->is_finished() && !body_reader_.has_error()) {
         body_reader_.last_error = Error::Read;
         return -1;
       }
