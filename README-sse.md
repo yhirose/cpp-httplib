@@ -33,7 +33,7 @@ sse.start();  // Blocking, with auto-reconnect
 struct SSEMessage {
     std::string event;  // Event type (default: "message")
     std::string data;   // Event payload
-    std::string id;     // Last event ID in this stream (until replaced or cleared)
+    std::string id;     // Last event ID, kept until the server sets another
 };
 ```
 
