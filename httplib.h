@@ -8953,7 +8953,6 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
       }
 
       ret = inflate(&strm_, Z_NO_FLUSH);
-      if (ret == Z_STREAM_END) { is_finished_ = true; }
 
       assert(ret != Z_STREAM_ERROR);
       switch (ret) {
@@ -8972,7 +8971,10 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
       }
     }
 
-    if (ret != Z_OK && ret != Z_STREAM_END) { return false; }
+    if (ret != Z_OK) {
+      if (ret != Z_STREAM_END) { return false; }
+      is_finished_ = true;
+    }
 
   } while (data_length > 0);
 
