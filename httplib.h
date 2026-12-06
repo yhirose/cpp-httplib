@@ -5856,8 +5856,17 @@ inline std::string compute_etag(const FileStat &fs,
 
 // Format time_t as HTTP-date (RFC 9110 Section 5.6.7): "Sun, 06 Nov 1994
 // 08:49:37 GMT" This implementation is defensive: it validates `mtime`, checks
-// return values from `gmtime_r`/`gmtime_s`, and ensures `strftime` succeeds.
+// return values from `gmtime_r`/`gmtime_s`, and bounds-checks the result.
 inline std::string file_mtime_to_http_date(time_t mtime) {
+  // The day and month names belong to the grammar, so they are spelled out
+  // here instead of coming from strftime("%a"/"%b"), which translates them
+  // through LC_TIME once an embedder calls setlocale(LC_ALL, "").
+  static const char *const day_names[] = {"Sun", "Mon", "Tue", "Wed",
+                                          "Thu", "Fri", "Sat"};
+  static const char *const month_names[] = {"Jan", "Feb", "Mar", "Apr",
+                                            "May", "Jun", "Jul", "Aug",
+                                            "Sep", "Oct", "Nov", "Dec"};
+
   if (mtime < 0) { return std::string(); }
 
   struct tm tm_buf;
@@ -5866,12 +5875,22 @@ inline std::string file_mtime_to_http_date(time_t mtime) {
 #else
   if (gmtime_r(&mtime, &tm_buf) == nullptr) { return std::string(); }
 #endif
-  char buf[64];
-  if (strftime(buf, sizeof(buf), "%a, %d %b %Y %H:%M:%S GMT", &tm_buf) == 0) {
+
+  if (tm_buf.tm_wday < 0 || tm_buf.tm_wday > 6 || tm_buf.tm_mon < 0 ||
+      tm_buf.tm_mon > 11) {
     return std::string();
   }
 
-  return std::string(buf);
+  char buf[64];
+  auto len = snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
+                      day_names[tm_buf.tm_wday], tm_buf.tm_mday,
+                      month_names[tm_buf.tm_mon], tm_buf.tm_year + 1900,
+                      tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+  if (len <= 0 || static_cast<size_t>(len) >= sizeof(buf)) {
+    return std::string();
+  }
+
+  return std::string(buf, static_cast<size_t>(len));
 }
 
 // Parse HTTP-date (RFC 9110 Section 5.6.7) to time_t. Returns -1 on failure.
