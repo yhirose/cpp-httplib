@@ -27558,6 +27558,71 @@ TEST(ETagTest, ExtremeLargeDateValues) {
   std::remove(fname);
 }
 
+TEST(ETagTest, LastModifiedIsLocaleIndependent) {
+  using namespace httplib;
+
+  const char *cur = std::setlocale(LC_TIME, nullptr);
+  struct LocaleGuard {
+    std::string saved;
+    ~LocaleGuard() { std::setlocale(LC_TIME, saved.c_str()); }
+  } guard{cur ? cur : "C"};
+
+  const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8",
+                           "fr_FR.utf8",  "ja_JP.UTF-8", "ja_JP.utf8"};
+  bool switched = false;
+  for (const auto loc : locales) {
+    if (std::setlocale(LC_TIME, loc) != nullptr) {
+      switched = true;
+      break;
+    }
+  }
+  if (!switched) {
+    GTEST_SKIP() << "no non-English LC_TIME locale available on this host";
+  }
+
+  const char *fname = "last_modified_locale.txt";
+  {
+    std::ofstream ofs(fname);
+    ofs << "last-modified-locale";
+    ASSERT_TRUE(ofs.good());
+  }
+
+  Server svr;
+  svr.set_mount_point("/static", ".");
+  auto t = std::thread([&]() { svr.listen(HOST, PORT); });
+  svr.wait_until_ready();
+
+  Client cli(HOST, PORT);
+
+  auto res = cli.Get(std::string("/static/") + fname);
+  ASSERT_TRUE(res);
+  ASSERT_EQ(200, res->status);
+
+  auto last_modified = res->get_header_value("Last-Modified");
+  ASSERT_GE(last_modified.size(), 4U);
+  for (auto c : last_modified) {
+    EXPECT_LT(static_cast<unsigned char>(c), 0x80u) << last_modified;
+  }
+  EXPECT_EQ(',', last_modified[3]) << last_modified;
+  EXPECT_EQ("GMT", last_modified.substr(last_modified.size() - 3))
+      << last_modified;
+
+  // A client that echoes the value back has to be understood again.
+  Headers if_modified_since = {{"If-Modified-Since", last_modified}};
+  auto res_ims = cli.Get(std::string("/static/") + fname, if_modified_since);
+  ASSERT_TRUE(res_ims);
+  EXPECT_EQ(304, res_ims->status);
+
+  Headers if_range = {{"Range", "bytes=0-3"}, {"If-Range", last_modified}};
+  auto res_range = cli.Get(std::string("/static/") + fname, if_range);
+  ASSERT_TRUE(res_range);
+  EXPECT_EQ(206, res_range->status);
+
+  svr.stop();
+  t.join();
+  std::remove(fname);
+}
+
 TEST(ETagTest, NegativeFileModificationTime) {
   using namespace httplib;
 
