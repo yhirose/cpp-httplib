@@ -15665,18 +15665,25 @@ inline bool Server::check_if_not_modified(const Request &req, Response &res,
       auto val =
           detail::get_combined_header_value(req.headers, "If-None-Match");
 
-      // NOTE: We use exact string matching here. This works correctly
-      // because our server always generates weak ETags (W/"..."), and
-      // clients typically send back the same ETag they received.
-      // RFC 9110 Section 8.8.3.2 allows weak comparison for
-      // If-None-Match, where W/"x" and "x" would match, but this
-      // simplified implementation requires exact matches.
+      // RFC 9110 Section 13.1.2 requires the weak comparison function
+      // (Section 8.8.3.2) for If-None-Match: the W/ prefix is ignored on
+      // both sides, so "x" matches W/"x". A cache or proxy may hand back
+      // our weak ETag without its W/ prefix.
+      auto opaque_tag = [](const char *&b, const char *e) {
+        if (e - b >= 2 && b[0] == 'W' && b[1] == '/') { b += 2; }
+      };
+      auto etag_b = etag.data();
+      auto etag_e = etag.data() + etag.size();
+      opaque_tag(etag_b, etag_e);
+
       auto ret = detail::split_find(val.data(), val.data() + val.size(), ',',
                                     [&](const char *b, const char *e) {
-                                      auto seg_len = static_cast<size_t>(e - b);
-                                      return (seg_len == 1 && *b == '*') ||
-                                             (seg_len == etag.size() &&
-                                              std::equal(b, e, etag.begin()));
+                                      if (e - b == 1 && *b == '*') {
+                                        return true;
+                                      }
+                                      opaque_tag(b, e);
+                                      return e - b == etag_e - etag_b &&
+                                             std::equal(b, e, etag_b);
                                     });
 
       if (ret) {
