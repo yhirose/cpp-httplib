@@ -9651,27 +9651,29 @@ bool prepare_content_receiver(T &x, int &status,
 
     if (decompressor) {
       if (decompressor->is_valid()) {
-        size_t decompressed_size = 0;
-        bool received = false;
+        struct {
+          size_t decompressed_size = 0;
+          bool received = false;
+        } state;
         ContentReceiverWithProgress out = [&](const char *buf, size_t n,
                                               size_t off, size_t len) {
-          if (n > 0) { received = true; }
+          if (n > 0) { state.received = true; }
           return decompressor->decompress(
               buf, n, [&](const char *buf2, size_t n2) {
                 // Guard against zip-bomb: check
                 // decompressed size against limit.
                 if (payload_max_length > 0 &&
-                    (decompressed_size >= payload_max_length ||
-                     n2 > payload_max_length - decompressed_size)) {
+                    (state.decompressed_size >= payload_max_length ||
+                     n2 > payload_max_length - state.decompressed_size)) {
                   exceed_payload_max_length = true;
                   return false;
                 }
-                decompressed_size += n2;
+                state.decompressed_size += n2;
                 return receiver(buf2, n2, off, len);
               });
         };
         if (!callback(std::move(out))) { return false; }
-        if (received && !decompressor->is_finished()) {
+        if (state.received && !decompressor->is_finished()) {
           status = StatusCode::BadRequest_400;
           return false;
         }

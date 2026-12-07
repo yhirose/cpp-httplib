@@ -26585,8 +26585,8 @@ TEST(CompressedBodyTest, Codecs) {
       "zstd", compress_payload_for_parity<detail::zstd_compressor>(original));
 #endif
   for (const auto &body : bodies) {
-    for (auto n : {size_t(0), body.second.size() / 2, body.second.size() - 4,
-                   body.second.size()}) {
+    for (auto n : {size_t(0), size_t(1), body.second.size() / 2,
+                   body.second.size() - 4, body.second.size()}) {
       SCOPED_TRACE(body.first + " length=" + std::to_string(n));
       with_single_response(
           "HTTP/1.1 200 OK\r\nContent-Encoding: " + body.first +
@@ -26651,8 +26651,8 @@ TEST(CompressedBodyTest, HttpPaths) {
   });
   svr.wait_until_ready();
   Client cli(HOST, port);
-  for (auto n : {size_t(0), compressed.size() / 2, compressed.size() - 4,
-                 compressed.size()}) {
+  for (auto n : {size_t(0), size_t(1), compressed.size() / 2,
+                 compressed.size() - 4, compressed.size()}) {
     SCOPED_TRACE(n);
     const auto body = compressed.substr(0, n);
     const auto complete = n == 0 || n == compressed.size();
