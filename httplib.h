@@ -18266,7 +18266,8 @@ ClientImpl::send_with_content_provider_and_receiver(
   if (enc.first && !content_provider_without_length) {
     auto &compressor = enc.first;
 
-    if (content_provider) {
+    // An empty provider still needs a complete compressed stream.
+    if (content_provider && content_length > 0) {
       auto ok = true;
       auto finished = false;
       size_t offset = 0;
@@ -18314,7 +18315,7 @@ ClientImpl::send_with_content_provider_and_receiver(
         return nullptr;
       }
     } else {
-      if (!compressor->compress(body, content_length, true,
+      if (!compressor->compress(body ? body : "", content_length, true,
                                 [&](const char *data, size_t data_len) {
                                   req.body.append(data, data_len);
                                   return true;

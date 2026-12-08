@@ -14702,6 +14702,49 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
   EXPECT_FALSE(smuggled);
 }
 
+#if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
+    defined(CPPHTTPLIB_ZSTD_SUPPORT)
+TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
+  Server svr;
+  svr.Post("/", [](const Request &req, Response &res) {
+    EXPECT_TRUE(req.body.empty());
+    res.set_content("ok", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_compress(true);
+  std::string sent_body;
+  cli.set_logger(
+      [&](const Request &req, const Response &) { sent_body = req.body; });
+  auto control = cli.Post("/", "", "text/plain");
+  ASSERT_TRUE(control) << to_string(control.error());
+  const auto empty_stream = sent_body;
+
+  auto res = cli.Post(
+      "/", {{"Content-Length", "0"}}, 0,
+      [](size_t, size_t, DataSink &) {
+        ADD_FAILURE() << "An empty provider must not be invoked";
+        return false;
+      },
+      "text/plain");
+
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("ok", res->body);
+  EXPECT_EQ(empty_stream, sent_body);
+  EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
+  EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+}
+#endif
+
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 TEST(DataSinkTest, CompressedRequestProviderThatFinishesEarlyFails) {
   // The compressed path builds the whole body before connecting, so this
