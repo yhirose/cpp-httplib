@@ -14707,8 +14707,7 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
 TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
   Server svr;
   svr.Post("/", [](const Request &req, Response &res) {
-    EXPECT_TRUE(req.body.empty());
-    res.set_content("ok", "text/plain");
+    res.set_content(req.body, "text/plain");
   });
 
   auto port = svr.bind_to_any_port(HOST);
@@ -14724,24 +14723,30 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
   std::string sent_body;
   cli.set_logger(
       [&](const Request &req, const Response &) { sent_body = req.body; });
-  auto control = cli.Post("/", "", "text/plain");
-  ASSERT_TRUE(control) << to_string(control.error());
-  const auto empty_stream = sent_body;
+  for (const auto &input : {std::string(), std::string("x")}) {
+    SCOPED_TRACE(input.size());
+    auto control = cli.Post("/", input, "text/plain");
+    ASSERT_TRUE(control) << to_string(control.error());
+    EXPECT_EQ(input, control->body);
+    const auto compressed_body = sent_body;
 
-  auto res = cli.Post(
-      "/", {{"Content-Length", "0"}}, 0,
-      [](size_t, size_t, DataSink &) {
-        ADD_FAILURE() << "An empty provider must not be invoked";
-        return false;
-      },
-      "text/plain");
+    size_t provider_calls = 0;
+    auto res = cli.Post(
+        "/", {{"Content-Length", std::to_string(input.size())}}, input.size(),
+        [&](size_t offset, size_t length, DataSink &sink) {
+          ++provider_calls;
+          return sink.write(input.data() + offset, length);
+        },
+        "text/plain");
 
-  ASSERT_TRUE(res) << to_string(res.error());
-  EXPECT_EQ(StatusCode::OK_200, res->status);
-  EXPECT_EQ("ok", res->body);
-  EXPECT_EQ(empty_stream, sent_body);
-  EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
-  EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status);
+    EXPECT_EQ(input, res->body);
+    EXPECT_EQ(input.empty() ? 0u : 1u, provider_calls);
+    EXPECT_EQ(compressed_body, sent_body);
+    EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
+    EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+  }
 }
 #endif
 
