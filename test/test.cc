@@ -27967,6 +27967,7 @@ sse_parse(const std::vector<std::string> &chunks,
           size_t max_event_length = CPPHTTPLIB_SSE_MAX_EVENT_LENGTH) {
   SSEParseResult r;
   detail::SSEParser parser(
+      "",
       [&](const sse::SSEMessage &msg) {
         r.events.push_back(msg);
         r.trace += "event[" + msg.event + "|" + msg.data + "|" + msg.id + "]";
@@ -28018,6 +28019,17 @@ TEST(SSEParserTest, EventIdHandling) {
   ASSERT_EQ(r.events.size(), 1u);
   EXPECT_EQ(r.events[0].id, "12345");
   EXPECT_EQ(r.ids, std::vector<std::string>{"12345"});
+}
+
+TEST(SSEParserTest, EventWithoutIdInheritsLastId) {
+  auto r = sse_parse(std::vector<std::string>{
+      "id: 42\nevent: update\ndata: first\n\n", "data: second\n\n"});
+  ASSERT_EQ(r.events.size(), 2u);
+  EXPECT_EQ(r.events[0].id, "42");
+  EXPECT_EQ(r.events[1].id, "42");
+  EXPECT_EQ(r.events[1].event, "message");
+  EXPECT_EQ(r.events[1].data, "second");
+  EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
 }
 
 TEST(SSEParserTest, EmptyEventId) {
@@ -28118,16 +28130,19 @@ TEST(SSEParserTest, EmptyEventTypeIsMessage) {
 }
 
 TEST(SSEParserTest, EventWithoutDataReportsId) {
-  auto r = sse_parse("id: 42\n\n");
-  EXPECT_TRUE(r.events.empty());
+  auto r = sse_parse("id: 42\n\ndata: next\n\n");
+  ASSERT_EQ(r.events.size(), 1u);
+  EXPECT_EQ(r.events[0].id, "42");
   EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
 }
 
 TEST(SSEParserTest, EmptyEventIdClearsId) {
-  auto r = sse_parse("id: 1\ndata: first\n\nid:\ndata: second\n\n");
-  ASSERT_EQ(r.events.size(), 2u);
+  auto r = sse_parse("id: 1\ndata: first\n\nid:\ndata: second\n\n"
+                     "data: third\n\n");
+  ASSERT_EQ(r.events.size(), 3u);
   EXPECT_EQ(r.events[0].id, "1");
   EXPECT_EQ(r.events[1].id, "");
+  EXPECT_EQ(r.events[2].id, "");
   EXPECT_EQ(r.ids, (std::vector<std::string>{"1", ""}));
 }
 
@@ -28929,6 +28944,31 @@ TEST_F(SSEIntegrationTest, LastEventIdSentOnReconnect) {
   if (received_last_event_ids.size() >= 2) {
     EXPECT_EQ(received_last_event_ids[1], "event-0");
   }
+}
+
+// Test: an event without an id after a reconnect keeps the previous id
+TEST_F(SSEIntegrationTest, EventIdKeptAcrossReconnect) {
+  std::atomic<int> connection_count{0};
+  server_->Get("/id-then-no-id", [&](const Request &, Response &res) {
+    auto body = connection_count.fetch_add(1) == 0
+                    ? std::string("id: 5\ndata: first\n\n")
+                    : std::string("data: second\n\n");
+    res.set_content(body, "text/event-stream");
+  });
+
+  Client client("localhost", get_port());
+  sse::SSEClient sse(client, "/id-then-no-id");
+  sse.set_reconnect_interval(100);
+  sse.set_max_reconnect_attempts(2);
+
+  std::vector<std::string> ids;
+  sse.on_message([&](const sse::SSEMessage &msg) {
+    ids.push_back(msg.id);
+    if (ids.size() == 2) { sse.stop(); }
+  });
+  sse.start();
+
+  EXPECT_EQ(ids, (std::vector<std::string>{"5", "5"}));
 }
 
 // Test: set_headers updates headers used on reconnect

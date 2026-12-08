@@ -4709,7 +4709,7 @@ namespace sse {
 struct SSEMessage {
   std::string event; // Event type (default: "message")
   std::string data;  // Event payload
-  std::string id;    // Event ID for Last-Event-ID header
+  std::string id;    // Last event ID, kept until the server sets another
 
   SSEMessage();
   void clear();
@@ -4796,7 +4796,9 @@ public:
   using IdHandler = std::function<void(const std::string &id)>;
   using RetryHandler = std::function<void(int retry_ms)>;
 
-  SSEParser(EventHandler on_event, IdHandler on_id, RetryHandler on_retry,
+  // last_event_id carries the ID over from the previous connection
+  SSEParser(std::string last_event_id, EventHandler on_event, IdHandler on_id,
+            RetryHandler on_retry,
             size_t max_event_length = CPPHTTPLIB_SSE_MAX_EVENT_LENGTH);
 
   // Returns false once the line and the event still waiting for their end
@@ -5350,10 +5352,13 @@ inline std::string Result::read_all() {
 
 namespace detail {
 
-inline SSEParser::SSEParser(EventHandler on_event, IdHandler on_id,
-                            RetryHandler on_retry, size_t max_event_length)
+inline SSEParser::SSEParser(std::string last_event_id, EventHandler on_event,
+                            IdHandler on_id, RetryHandler on_retry,
+                            size_t max_event_length)
     : on_event_(std::move(on_event)), on_id_(std::move(on_id)),
-      on_retry_(std::move(on_retry)), max_event_length_(max_event_length) {}
+      on_retry_(std::move(on_retry)), max_event_length_(max_event_length) {
+  msg_.id = std::move(last_event_id);
+}
 
 inline bool SSEParser::parse(const char *buf, size_t n) {
   // What is left in the buffer has no line ending
@@ -5401,7 +5406,9 @@ inline void SSEParser::parse_line(const std::string &line) {
     // An event without a data field is not dispatched
     if (has_data_ && on_event_) { on_event_(msg_); }
 
-    msg_.clear();
+    // The last event ID stays for the events that follow
+    msg_.event = "message";
+    msg_.data.clear();
     has_data_ = false;
     has_id_ = false;
     return;
@@ -5594,7 +5601,7 @@ inline void SSEClient::run_event_loop() {
 
     // Event receiving loop
     detail::SSEParser parser(
-        [this](const SSEMessage &msg) { dispatch_event(msg); },
+        last_event_id(), [this](const SSEMessage &msg) { dispatch_event(msg); },
         [this](const std::string &id) {
           std::lock_guard<std::mutex> lock(last_event_id_mutex_);
           last_event_id_ = id;
