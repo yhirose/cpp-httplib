@@ -3592,7 +3592,7 @@ private:
   size_t handshakes_in_progress_ = 0;
   size_t updates_pending_ = 0;
 
-  int last_ssl_error_ = 0;
+  std::atomic<int> last_ssl_error_{0};
 };
 
 class SSLClient final : public ClientImpl {
