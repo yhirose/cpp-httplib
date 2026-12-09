@@ -18315,7 +18315,7 @@ ClientImpl::send_with_content_provider_and_receiver(
         return nullptr;
       }
     } else {
-      if (!compressor->compress(body ? body : "", content_length, true,
+      if (!compressor->compress(body, content_length, true,
                                 [&](const char *data, size_t data_len) {
                                   req.body.append(data, data_len);
                                   return true;
