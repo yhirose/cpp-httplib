@@ -15667,21 +15667,19 @@ inline bool Server::check_if_not_modified(const Request &req, Response &res,
 
       // RFC 9110 Section 13.1.2 requires the weak comparison function
       // (Section 8.8.3.2) for If-None-Match: the W/ prefix is ignored on
-      // both sides, so "x" matches W/"x". A cache or proxy may hand back
-      // our weak ETag without its W/ prefix.
-      auto opaque_tag = [](const char *&b, const char *e) {
-        if (e - b >= 2 && b[0] == 'W' && b[1] == '/') { b += 2; }
+      // both sides, so "x" matches W/"x".
+      auto opaque_begin = [](const char *b, const char *e) {
+        return (e - b >= 2 && b[0] == 'W' && b[1] == '/') ? b + 2 : b;
       };
-      auto etag_b = etag.data();
       auto etag_e = etag.data() + etag.size();
-      opaque_tag(etag_b, etag_e);
+      auto etag_b = opaque_begin(etag.data(), etag_e);
 
       auto ret = detail::split_find(val.data(), val.data() + val.size(), ',',
                                     [&](const char *b, const char *e) {
                                       if (e - b == 1 && *b == '*') {
                                         return true;
                                       }
-                                      opaque_tag(b, e);
+                                      b = opaque_begin(b, e);
                                       return e - b == etag_e - etag_b &&
                                              std::equal(b, e, etag_b);
                                     });
