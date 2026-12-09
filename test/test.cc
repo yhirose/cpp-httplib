@@ -27219,6 +27219,24 @@ TEST(ETagTest, StaticFileETagAndIfNoneMatch) {
   ASSERT_TRUE(res6);
   EXPECT_EQ(304, res6->status);
 
+  // If-None-Match uses the weak comparison (RFC 9110 Section 13.1.2), so the
+  // same opaque tag without the W/ prefix still matches
+  Headers h7 = {{"If-None-Match", etag.substr(2)}};
+  auto res7 = cli.Get("/static/etag_testfile.txt", h7);
+  ASSERT_TRUE(res7);
+  EXPECT_EQ(304, res7->status);
+
+  Headers h8 = {{"If-None-Match", "\"other\", " + etag.substr(2)}};
+  auto res8 = cli.Get("/static/etag_testfile.txt", h8);
+  ASSERT_TRUE(res8);
+  EXPECT_EQ(304, res8->status);
+
+  // A bare W/ is not the same tag
+  Headers h9 = {{"If-None-Match", "W/"}};
+  auto res9 = cli.Get("/static/etag_testfile.txt", h9);
+  ASSERT_TRUE(res9);
+  EXPECT_EQ(200, res9->status);
+
   svr.stop();
   t.join();
   std::remove(fname);
