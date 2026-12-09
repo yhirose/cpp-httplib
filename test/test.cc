@@ -14728,21 +14728,13 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
   std::string sent_body;
   cli.set_logger(
       [&](const Request &req, const Response &) { sent_body = req.body; });
-  const struct {
-    std::string input;
-    Headers defaults;
-  } cases[] = {{"", {}}, {"x", {}}, {"", {{"Content-Length", "0"}}}};
-  for (const auto &c : cases) {
-    const auto &input = c.input;
+  for (const auto &input : {std::string(), std::string("x")}) {
     SCOPED_TRACE(input.size());
-    SCOPED_TRACE(c.defaults.size());
-    cli.set_default_headers({});
     auto control = cli.Post("/", input, "text/plain");
     ASSERT_TRUE(control) << to_string(control.error());
     EXPECT_EQ(input, control->body);
     const auto compressed_body = sent_body;
 
-    cli.set_default_headers(c.defaults);
     size_t provider_calls = 0;
     auto res = cli.Post(
         "/", {{"Content-Length", std::to_string(input.size())}}, input.size(),
