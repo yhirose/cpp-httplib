@@ -18324,6 +18324,10 @@ ClientImpl::send_with_content_provider_and_receiver(
         output_error_log(error, &req);
         return nullptr;
       }
+      if (content_provider) {
+        // Keep a default Content-Length from overriding the empty frame's size.
+        req.set_header("Content-Length", std::to_string(req.body.size()));
+      }
     }
   } else {
     if (content_provider) {

@@ -14710,6 +14710,10 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
     res.set_content(req.body, "text/plain");
   });
 
+  svr.Get("/next", [](const Request &, Response &res) {
+    res.set_content("next", "text/plain");
+  });
+
   auto port = svr.bind_to_any_port(HOST);
   auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
   auto se = detail::scope_exit([&] {
@@ -14720,16 +14724,25 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
 
   Client cli(HOST, port);
   cli.set_compress(true);
+  cli.set_keep_alive(true);
   std::string sent_body;
   cli.set_logger(
       [&](const Request &req, const Response &) { sent_body = req.body; });
-  for (const auto &input : {std::string(), std::string("x")}) {
+  const struct {
+    std::string input;
+    Headers defaults;
+  } cases[] = {{"", {}}, {"x", {}}, {"", {{"Content-Length", "0"}}}};
+  for (const auto &c : cases) {
+    const auto &input = c.input;
     SCOPED_TRACE(input.size());
+    SCOPED_TRACE(c.defaults.size());
+    cli.set_default_headers({});
     auto control = cli.Post("/", input, "text/plain");
     ASSERT_TRUE(control) << to_string(control.error());
     EXPECT_EQ(input, control->body);
     const auto compressed_body = sent_body;
 
+    cli.set_default_headers(c.defaults);
     size_t provider_calls = 0;
     auto res = cli.Post(
         "/", {{"Content-Length", std::to_string(input.size())}}, input.size(),
@@ -14746,6 +14759,13 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
     EXPECT_EQ(compressed_body, sent_body);
     EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
     EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+    EXPECT_EQ(sent_body.size(),
+              res.get_request_header_value_u64("Content-Length"));
+
+    auto next = cli.Get("/next");
+    ASSERT_TRUE(next) << to_string(next.error());
+    EXPECT_EQ(StatusCode::OK_200, next->status);
+    EXPECT_EQ("next", next->body);
   }
 }
 #endif
