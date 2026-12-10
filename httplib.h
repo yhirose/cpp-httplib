@@ -7510,13 +7510,200 @@ unescape_abstract_namespace_unix_domain(const std::string &s) {
   return s;
 }
 
+class AddrinfoWrapper {
+public:
+  AddrinfoWrapper() = default;
+
+  // Takes ownership of a standard addrinfo list.
+  explicit AddrinfoWrapper(struct addrinfo *result) : result_{result} {}
+
+#ifdef _WIN32
+  // Takes ownership of an ADDRINFOEXW list and converts it to a standard
+  // addrinfo list that is deallocated properly upon destruction.
+  explicit AddrinfoWrapper(PADDRINFOEXW result) {
+    if (result) {
+      error_ = convert_addrinfoex_to_addrinfo(result, &result_);
+      FreeAddrInfoExW(result);
+      if (error_ == 0) { is_converted_ = true; }
+    }
+  }
+#endif
+
+  ~AddrinfoWrapper() noexcept { reset(); }
+
+  AddrinfoWrapper(const AddrinfoWrapper &) = delete;
+  AddrinfoWrapper &operator=(const AddrinfoWrapper &) = delete;
+
+  AddrinfoWrapper(AddrinfoWrapper &&other) noexcept
+      : result_{other.result_}
+#ifdef _WIN32
+        ,
+        is_converted_{other.is_converted_}, error_{other.error_}
+#endif
+  {
+    other.result_ = nullptr;
+#ifdef _WIN32
+    other.is_converted_ = false;
+    other.error_ = 0;
+#endif
+  }
+
+  AddrinfoWrapper &operator=(AddrinfoWrapper &&other) noexcept {
+    if (this != &other) {
+      reset();
+      result_ = other.result_;
+#ifdef _WIN32
+      is_converted_ = other.is_converted_;
+      error_ = other.error_;
+#endif
+      other.result_ = nullptr;
+#ifdef _WIN32
+      other.is_converted_ = false;
+      other.error_ = 0;
+#endif
+    }
+    return *this;
+  }
+
+  inline struct addrinfo *get() { return result_; }
+
+  inline const struct addrinfo *get() const { return result_; }
+
+  inline int error() const {
+#ifdef _WIN32
+    return error_;
+#else
+    return 0;
+#endif
+  }
+
+private:
+#ifdef _WIN32
+  static int convert_addrinfoex_to_addrinfo(PADDRINFOEXW source,
+                                            struct addrinfo **destination) {
+    if (!destination) { return EAI_FAIL; }
+
+    *destination = nullptr;
+    struct addrinfo **current = destination;
+
+    for (auto *p = source; p; p = p->ai_next) {
+      auto *entry =
+          static_cast<struct addrinfo *>(calloc(1, sizeof(struct addrinfo)));
+
+      if (!entry) {
+        free_converted_addrinfo(*destination);
+        *destination = nullptr;
+        return EAI_MEMORY;
+      }
+
+      entry->ai_flags = p->ai_flags;
+      entry->ai_family = p->ai_family;
+      entry->ai_socktype = p->ai_socktype;
+      entry->ai_protocol = p->ai_protocol;
+      entry->ai_addrlen =
+          static_cast<decltype(entry->ai_addrlen)>(p->ai_addrlen);
+
+      if (p->ai_addr && p->ai_addrlen > 0) {
+        entry->ai_addr = static_cast<struct sockaddr *>(malloc(p->ai_addrlen));
+
+        if (!entry->ai_addr) {
+          free(entry);
+          free_converted_addrinfo(*destination);
+          *destination = nullptr;
+          return EAI_MEMORY;
+        }
+
+        memcpy(entry->ai_addr, p->ai_addr, p->ai_addrlen);
+      }
+
+      if (p->ai_canonname) {
+        const int len = WideCharToMultiByte(CP_UTF8, 0, p->ai_canonname, -1,
+                                            nullptr, 0, nullptr, nullptr);
+
+        if (len <= 0) {
+          free(entry->ai_addr);
+          free(entry);
+          free_converted_addrinfo(*destination);
+          *destination = nullptr;
+          return EAI_FAIL;
+        }
+
+        entry->ai_canonname = static_cast<char *>(malloc(len));
+
+        if (!entry->ai_canonname) {
+          free(entry->ai_addr);
+          free(entry);
+          free_converted_addrinfo(*destination);
+          *destination = nullptr;
+          return EAI_MEMORY;
+        }
+
+        if (WideCharToMultiByte(CP_UTF8, 0, p->ai_canonname, -1,
+                                entry->ai_canonname, len, nullptr,
+                                nullptr) <= 0) {
+          free(entry->ai_canonname);
+          free(entry->ai_addr);
+          free(entry);
+          free_converted_addrinfo(*destination);
+          *destination = nullptr;
+          return EAI_FAIL;
+        }
+      }
+
+      *current = entry;
+      current = &entry->ai_next;
+    }
+
+    return 0;
+  }
+
+  static void free_converted_addrinfo(struct addrinfo *result) {
+    while (result) {
+      auto *next = result->ai_next;
+      free(result->ai_addr);
+      free(result->ai_canonname);
+      free(result);
+      result = next;
+    }
+  }
+#endif
+
+  void reset() noexcept {
+    if (result_) {
+#ifdef _WIN32
+      if (is_converted_) {
+        free_converted_addrinfo(result_);
+      } else {
+        freeaddrinfo(result_);
+      }
+#else
+      freeaddrinfo(result_);
+#endif
+    }
+    result_ = nullptr;
+#ifdef _WIN32
+    is_converted_ = false;
+#endif
+  }
+
+private:
+  struct addrinfo *result_{nullptr};
+#ifdef _WIN32
+  bool is_converted_{false};
+  int error_{0};
+#endif
+};
+
 inline int getaddrinfo_with_timeout(const char *node, const char *service,
                                     const struct addrinfo *hints,
-                                    struct addrinfo **res, time_t timeout_sec) {
+                                    AddrinfoWrapper *res, time_t timeout_sec) {
 #ifdef CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
   if (timeout_sec <= 0) {
     // No timeout specified, use standard getaddrinfo
-    return getaddrinfo(node, service, hints, res);
+    struct addrinfo *out;
+    auto result = getaddrinfo(node, service, hints, &out);
+    *res = AddrinfoWrapper(out);
+    return result;
   }
 
 #ifdef _WIN32
@@ -7565,8 +7752,10 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
   ::CloseHandle(event);
 
   if (ret == NO_ERROR || ret == WSA_IO_PENDING) {
-    *res = reinterpret_cast<struct addrinfo *>(result_addrinfo);
-    return 0;
+    AddrinfoWrapper wrapper(result_addrinfo);
+    auto error = wrapper.error();
+    *res = std::move(wrapper);
+    return error;
   }
 
   return ret;
@@ -7737,7 +7926,7 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
   CFRelease(context.addresses);
   CFRelease(host_ref);
 
-  *res = result_addrinfo;
+  *res = AddrinfoWrapper(result_addrinfo);
   return 0;
 #elif defined(_GNU_SOURCE) && defined(__GLIBC__) &&                            \
     (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 2)) &&             \
@@ -7771,7 +7960,7 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
   if (wait_result == 0 || wait_result == EAI_ALLDONE) {
     int gai_result = gai_error(&request);
     if (gai_result == 0) {
-      *res = request.ar_result;
+      *res = AddrinfoWrapper(request.ar_result);
       request.ar_result = nullptr;
       return 0;
     }
@@ -7827,7 +8016,7 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
   if (finished) {
     // Operation completed within timeout
     resolve_thread.join();
-    *res = state->info;
+    *res = AddrinfoWrapper(state->info);
     state->info = nullptr; // Pass ownership to caller
     return state->result;
   } else {
@@ -7838,7 +8027,10 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
 #endif
 #else
   (void)(timeout_sec); // Unused parameter for non-blocking getaddrinfo
-  return getaddrinfo(node, service, hints, res);
+  struct addrinfo *out;
+  auto result = getaddrinfo(node, service, hints, &out);
+  *res = AddrinfoWrapper(out);
+  return result;
 #endif
 }
 
@@ -7850,7 +8042,7 @@ socket_t create_socket(const std::string &host, const std::string &ip, int port,
   // Get address info
   const char *node = nullptr;
   struct addrinfo hints;
-  struct addrinfo *result;
+  AddrinfoWrapper result;
 
   memset(&hints, 0, sizeof(struct addrinfo));
   hints.ai_socktype = SOCK_STREAM;
@@ -7923,9 +8115,8 @@ socket_t create_socket(const std::string &host, const std::string &ip, int port,
 #endif
     return INVALID_SOCKET;
   }
-  auto se = detail::scope_exit([&] { freeaddrinfo(result); });
 
-  for (auto rp = result; rp; rp = rp->ai_next) {
+  for (auto rp = result.get(); rp; rp = rp->ai_next) {
     // Create a socket
 #ifdef _WIN32
     auto sock =
@@ -8370,7 +8561,7 @@ inline std::unique_ptr<Poller> make_poller() {
 
 inline bool bind_ip_address(socket_t sock, const std::string &host) {
   struct addrinfo hints;
-  struct addrinfo *result;
+  AddrinfoWrapper result;
 
   memset(&hints, 0, sizeof(struct addrinfo));
   hints.ai_family = AF_UNSPEC;
@@ -8381,10 +8572,8 @@ inline bool bind_ip_address(socket_t sock, const std::string &host) {
     return false;
   }
 
-  auto se = detail::scope_exit([&] { freeaddrinfo(result); });
-
   auto ret = false;
-  for (auto rp = result; rp; rp = rp->ai_next) {
+  for (auto rp = result.get(); rp; rp = rp->ai_next) {
     const auto &ai = *rp;
     if (!::bind(sock, ai.ai_addr, static_cast<socklen_t>(ai.ai_addrlen))) {
       ret = true;
@@ -12600,7 +12789,7 @@ inline std::string hosted_at(const std::string &hostname) {
 inline void hosted_at(const std::string &hostname,
                       std::vector<std::string> &addrs) {
   struct addrinfo hints;
-  struct addrinfo *result;
+  detail::AddrinfoWrapper result;
 
   memset(&hints, 0, sizeof(struct addrinfo));
   hints.ai_family = AF_UNSPEC;
@@ -12614,9 +12803,8 @@ inline void hosted_at(const std::string &hostname,
 #endif
     return;
   }
-  auto se = detail::scope_exit([&] { freeaddrinfo(result); });
 
-  for (auto rp = result; rp; rp = rp->ai_next) {
+  for (auto rp = result.get(); rp; rp = rp->ai_next) {
     const auto &addr =
         *reinterpret_cast<struct sockaddr_storage *>(rp->ai_addr);
     std::string ip;
