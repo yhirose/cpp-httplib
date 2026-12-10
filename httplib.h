@@ -432,6 +432,7 @@ using socket_t = int;
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <random>
 #include <regex>
 #include <set>
@@ -7510,20 +7511,91 @@ unescape_abstract_namespace_unix_domain(const std::string &s) {
   return s;
 }
 
+#if defined(CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO) && defined(_WIN32)
+// GetAddrInfoExW() returns ADDRINFOEXW nodes, which have ai_blob, ai_bloblen
+// and ai_provider before ai_next, so they cannot be read as addrinfo (#2719).
+// getaddrinfo_with_timeout() copies every list it returns into these nodes
+// instead. Winsock frees its lists with its own allocator, so these must never
+// reach ::freeaddrinfo().
+struct addrinfo_node {
+  struct addrinfo ai;
+  struct sockaddr_storage addr;
+};
+
+// Frees a list from getaddrinfo_with_timeout()
+inline void freeaddrinfo_with_timeout(struct addrinfo *res) {
+  while (res) {
+    auto next = res->ai_next;
+    delete reinterpret_cast<addrinfo_node *>(res);
+    res = next;
+  }
+}
+
+// Copies an addrinfo or ADDRINFOEXW list. No caller asks for AI_CANONNAME, so
+// ai_canonname stays null.
+template <typename T>
+inline int copy_addrinfo_list(const T *src, struct addrinfo **res) {
+  struct addrinfo *head = nullptr;
+  auto tail = &head;
+  for (auto p = src; p; p = p->ai_next) {
+    if (!p->ai_addr || p->ai_addrlen > sizeof(sockaddr_storage)) { continue; }
+
+    auto node = new (std::nothrow) addrinfo_node();
+    if (!node) {
+      freeaddrinfo_with_timeout(head);
+      return EAI_MEMORY;
+    }
+    node->ai.ai_flags = p->ai_flags;
+    node->ai.ai_family = p->ai_family;
+    node->ai.ai_socktype = p->ai_socktype;
+    node->ai.ai_protocol = p->ai_protocol;
+    node->ai.ai_addrlen = p->ai_addrlen;
+    node->ai.ai_addr = reinterpret_cast<struct sockaddr *>(&node->addr);
+    memcpy(&node->addr, p->ai_addr, p->ai_addrlen);
+
+    *tail = &node->ai;
+    tail = &node->ai.ai_next;
+  }
+  if (!head) { return EAI_NONAME; }
+  *res = head;
+  return 0;
+}
+#else
+// Frees a list from getaddrinfo_with_timeout()
+inline void freeaddrinfo_with_timeout(struct addrinfo *res) {
+  if (res) { freeaddrinfo(res); }
+}
+#endif
+
 inline int getaddrinfo_with_timeout(const char *node, const char *service,
                                     const struct addrinfo *hints,
                                     struct addrinfo **res, time_t timeout_sec) {
 #ifdef CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
   if (timeout_sec <= 0) {
     // No timeout specified, use standard getaddrinfo
+#ifdef _WIN32
+    // Copied like the GetAddrInfoExW() list below, so that
+    // freeaddrinfo_with_timeout() can free every list from here
+    struct addrinfo *result = nullptr;
+    auto ret = getaddrinfo(node, service, hints, &result);
+    if (ret) { return ret; }
+    ret = copy_addrinfo_list(result, res);
+    freeaddrinfo(result);
+    return ret;
+#else
     return getaddrinfo(node, service, hints, res);
+#endif
   }
 
 #ifdef _WIN32
   // Windows-specific implementation using GetAddrInfoEx with overlapped I/O
+  auto wnode = u8string_to_wstring(node);
+  auto wservice = u8string_to_wstring(service);
+
   OVERLAPPED overlapped = {};
   HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (!event) { return EAI_FAIL; }
+  auto event_guard = scope_exit([&] { ::CloseHandle(event); });
 
   overlapped.hEvent = event;
 
@@ -7538,37 +7610,36 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
     hints_ex.ai_protocol = hints->ai_protocol;
   }
 
-  auto wnode = u8string_to_wstring(node);
-  auto wservice = u8string_to_wstring(service);
-
-  auto ret = ::GetAddrInfoExW(wnode.data(), wservice.data(), NS_DNS, nullptr,
-                              hints ? &hints_ex : nullptr, &result_addrinfo,
-                              nullptr, &overlapped, nullptr, &cancel_handle);
+  // Keep a null node or service null: an empty node name would return every
+  // address of this host instead of the loopback (or wildcard) address.
+  auto ret = ::GetAddrInfoExW(
+      node ? wnode.c_str() : nullptr, service ? wservice.c_str() : nullptr,
+      NS_DNS, nullptr, hints ? &hints_ex : nullptr, &result_addrinfo, nullptr,
+      &overlapped, nullptr, &cancel_handle);
 
   if (ret == WSA_IO_PENDING) {
-    auto wait_result =
-        ::WaitForSingleObject(event, static_cast<DWORD>(timeout_sec * 1000));
-    if (wait_result == WAIT_TIMEOUT) {
+    const auto max_timeout_sec =
+        static_cast<unsigned long long>(INFINITE - 1) / 1000ULL;
+    auto timeout_ms =
+        static_cast<unsigned long long>(timeout_sec) > max_timeout_sec
+            ? (INFINITE - 1)
+            : static_cast<DWORD>(static_cast<unsigned long long>(timeout_sec) *
+                                 1000ULL);
+    auto wait_result = ::WaitForSingleObject(event, timeout_ms);
+    if (wait_result == WAIT_OBJECT_0) {
+      ret = ::GetAddrInfoExOverlappedResult(&overlapped);
+    } else {
       if (cancel_handle) { ::GetAddrInfoExCancel(&cancel_handle); }
-      ::CloseHandle(event);
-      return EAI_AGAIN;
-    }
-
-    DWORD bytes_returned;
-    if (!::GetOverlappedResult((HANDLE)INVALID_SOCKET, &overlapped,
-                               &bytes_returned, FALSE)) {
-      ::CloseHandle(event);
-      return ::WSAGetLastError();
+      // The lookup may also have completed just before the cancel. Either
+      // way, wait for it to signal, as it writes to overlapped and
+      // result_addrinfo until then. A result it still returned is freed below.
+      ::WaitForSingleObject(event, INFINITE);
+      ret = (wait_result == WAIT_TIMEOUT) ? EAI_AGAIN : EAI_FAIL;
     }
   }
 
-  ::CloseHandle(event);
-
-  if (ret == NO_ERROR || ret == WSA_IO_PENDING) {
-    *res = reinterpret_cast<struct addrinfo *>(result_addrinfo);
-    return 0;
-  }
-
+  if (ret == NO_ERROR) { ret = copy_addrinfo_list(result_addrinfo, res); }
+  if (result_addrinfo) { ::FreeAddrInfoExW(result_addrinfo); }
   return ret;
 #elif TARGET_OS_MAC && defined(__clang__)
   if (!node) { return EAI_NONAME; }
@@ -7923,7 +7994,7 @@ socket_t create_socket(const std::string &host, const std::string &ip, int port,
 #endif
     return INVALID_SOCKET;
   }
-  auto se = detail::scope_exit([&] { freeaddrinfo(result); });
+  auto se = detail::scope_exit([&] { freeaddrinfo_with_timeout(result); });
 
   for (auto rp = result; rp; rp = rp->ai_next) {
     // Create a socket
@@ -8381,7 +8452,7 @@ inline bool bind_ip_address(socket_t sock, const std::string &host) {
     return false;
   }
 
-  auto se = detail::scope_exit([&] { freeaddrinfo(result); });
+  auto se = detail::scope_exit([&] { freeaddrinfo_with_timeout(result); });
 
   auto ret = false;
   for (auto rp = result; rp; rp = rp->ai_next) {
@@ -12614,7 +12685,8 @@ inline void hosted_at(const std::string &hostname,
 #endif
     return;
   }
-  auto se = detail::scope_exit([&] { freeaddrinfo(result); });
+  auto se =
+      detail::scope_exit([&] { detail::freeaddrinfo_with_timeout(result); });
 
   for (auto rp = result; rp; rp = rp->ai_next) {
     const auto &addr =
