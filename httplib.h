@@ -5723,6 +5723,7 @@ void shutdown(session_t session, bool graceful);
 
 // Connection state
 bool is_peer_closed(session_t session, socket_t sock);
+bool is_peer_closed(session_t session, socket_t sock, TlsError *err);
 
 // Certificate verification
 cert_t get_peer_cert(const_session_t session);
@@ -11587,7 +11588,7 @@ private:
   std::chrono::time_point<std::chrono::steady_clock> start_time_;
   std::function<bool()> read_interrupted_;
   bool readable_hint_ = false;
-  tls::TlsError tls_error_;
+  mutable tls::TlsError tls_error_;
 };
 
 // A TLS stream for WebSocket connections, where the receive path and the
@@ -14249,8 +14250,16 @@ inline bool SSLSocketStream::wait_readable() const {
 }
 
 inline bool SSLSocketStream::wait_writable() const {
-  return select_write(sock_, write_timeout_sec_, write_timeout_usec_) > 0 &&
-         !tls::is_peer_closed(session_, sock_);
+  if (select_write(sock_, write_timeout_sec_, write_timeout_usec_) <= 0) {
+    return false;
+  }
+  tls::TlsError err;
+  err.code = tls::ErrorCode::Success;
+  if (tls::is_peer_closed(session_, sock_, &err)) {
+    if (err.code != tls::ErrorCode::Success) { tls_error_ = err; }
+    return false;
+  }
+  return true;
 }
 
 inline bool SSLSocketStream::ensure_readable() {
@@ -14262,7 +14271,13 @@ inline bool SSLSocketStream::ensure_readable() {
 }
 
 inline bool SSLSocketStream::is_peer_alive() const {
-  return !tls::is_peer_closed(session_, sock_);
+  tls::TlsError err;
+  err.code = tls::ErrorCode::Success;
+  if (tls::is_peer_closed(session_, sock_, &err)) {
+    if (err.code != tls::ErrorCode::Success) { tls_error_ = err; }
+    return false;
+  }
+  return true;
 }
 
 inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
@@ -14332,10 +14347,23 @@ inline ssize_t SSLSocketStream::write(const char *ptr, size_t size) {
           ret = tls::write(session_, ptr, handle_size, err);
           if (ret >= 0) { return ret; }
         } else {
+          if (tls_error_.code != tls::ErrorCode::Success) { return ret; }
           break;
         }
       }
       assert(ret < 0);
+      if (err.code == tls::ErrorCode::SyscallError) {
+        // Under TLS 1.3 a server alert (e.g. client certificate refusal) can
+        // sit unread in the receive queue when the write fails with EPIPE or
+        // ECONNRESET; probe once non-blockingly so the alert is not lost.
+        tls::TlsError alert_err;
+        alert_err.code = tls::ErrorCode::Success;
+        if (tls::is_peer_closed(session_, sock_, &alert_err) &&
+            alert_err.code == tls::ErrorCode::Fatal &&
+            alert_err.backend_code != 0) {
+          err = alert_err;
+        }
+      }
       tls_error_ = err;
     }
     return ret;
@@ -20562,8 +20590,7 @@ inline tls::session_t SSLServer::start_session(socket_t sock) {
 inline bool SSLServer::process_and_close_socket(socket_t sock) {
   auto session = start_session(sock);
   if (!session) {
-    detail::shutdown_socket(sock);
-    detail::close_socket(sock);
+    detail::drain_and_close_socket(sock);
     return false;
   }
 
@@ -21945,7 +21972,21 @@ inline bool connect_nonblocking(session_t session, socket_t sock,
       break;
     default: break;
     }
-    if (err) { impl::fill_connect_error(ssl, res, *err); }
+    if (err) {
+      impl::fill_connect_error(ssl, res, *err);
+      if (err->code == ErrorCode::SyscallError && err->backend_code == 0) {
+        ERR_clear_error();
+        char buf;
+        auto peek_ret = SSL_peek(ssl, &buf, 1);
+        if (peek_ret <= 0 && SSL_get_error(ssl, peek_ret) == SSL_ERROR_SSL) {
+          auto backend_code = ERR_get_error();
+          if (backend_code != 0) {
+            err->code = ErrorCode::Fatal;
+            err->backend_code = backend_code;
+          }
+        }
+      }
+    }
     return false;
   }
   if (err) { err->code = ErrorCode::Success; }
@@ -22066,7 +22107,7 @@ inline void shutdown(session_t session, bool graceful) {
   }
 }
 
-inline bool is_peer_closed(session_t session, socket_t sock) {
+inline bool is_peer_closed(session_t session, socket_t sock, TlsError *err) {
   if (!session) return true;
 
   // Temporarily set socket to non-blocking to avoid blocking on SSL_peek
@@ -22074,12 +22115,29 @@ inline bool is_peer_closed(session_t session, socket_t sock) {
   auto se = detail::scope_exit([&]() { detail::set_nonblocking(sock, false); });
 
   auto ssl = static_cast<SSL *>(session);
+  ERR_clear_error();
   char buf;
   auto ret = SSL_peek(ssl, &buf, 1);
   if (ret > 0) return false;
 
-  auto err = SSL_get_error(ssl, ret);
-  return err == SSL_ERROR_ZERO_RETURN;
+  auto ssl_err = SSL_get_error(ssl, ret);
+  if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+    if (err) { err->code = ErrorCode::PeerClosed; }
+    return true;
+  }
+  if (ssl_err == SSL_ERROR_SSL) {
+    auto backend_code = ERR_get_error();
+    if (err) {
+      err->code = ErrorCode::Fatal;
+      err->backend_code = backend_code;
+    }
+    return true;
+  }
+  return false;
+}
+
+inline bool is_peer_closed(session_t session, socket_t sock) {
+  return is_peer_closed(session, sock, nullptr);
 }
 
 inline cert_t get_peer_cert(const_session_t session) {
@@ -23436,7 +23494,7 @@ inline void shutdown(session_t session, bool graceful) {
   }
 }
 
-inline bool is_peer_closed(session_t session, socket_t sock) {
+inline bool is_peer_closed(session_t session, socket_t sock, TlsError *err) {
   if (!session || sock == INVALID_SOCKET) { return true; }
   auto msession = static_cast<impl::MbedTlsSession *>(session);
 
@@ -23469,9 +23527,28 @@ inline bool is_peer_closed(session_t session, socket_t sock) {
   }
   if (ret == MBEDTLS_ERR_SSL_WANT_READ) { return false; }
 
+  if (ret == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
+    if (err) {
+      err->code = impl::map_mbedtls_error(ret, err->sys_errno, 0);
+      err->backend_code = static_cast<uint64_t>(-ret);
+    }
+    impl::mbedtls_last_error() = ret;
+    return true;
+  }
+
   // If we get a peer close notify or a connection reset, the peer is closed
-  return ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
-         ret == MBEDTLS_ERR_NET_CONN_RESET || ret == 0;
+  if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
+      ret == MBEDTLS_ERR_NET_CONN_RESET || ret == 0) {
+    if (err && ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+      err->code = ErrorCode::PeerClosed;
+    }
+    return true;
+  }
+  return false;
+}
+
+inline bool is_peer_closed(session_t session, socket_t sock) {
+  return is_peer_closed(session, sock, nullptr);
 }
 
 inline cert_t get_peer_cert(const_session_t session) {
@@ -24627,7 +24704,7 @@ inline void shutdown(session_t session, bool graceful) {
   }
 }
 
-inline bool is_peer_closed(session_t session, socket_t sock) {
+inline bool is_peer_closed(session_t session, socket_t sock, TlsError *err) {
   if (!session || sock == INVALID_SOCKET) { return true; }
   auto wsession = static_cast<impl::WolfSSLSession *>(session);
 
@@ -24649,8 +24726,28 @@ inline bool is_peer_closed(session_t session, socket_t sock) {
   int ssl_error = wolfSSL_get_error(wsession->ssl, ret);
   if (ssl_error == SSL_ERROR_WANT_READ) { return false; }
 
-  return ssl_error == SSL_ERROR_ZERO_RETURN || ssl_error == SSL_ERROR_SYSCALL ||
-         ret == 0;
+  if (ssl_error == SSL_ERROR_ZERO_RETURN) {
+    if (err) { err->code = ErrorCode::PeerClosed; }
+    return true;
+  }
+  if (ssl_error == SSL_ERROR_SYSCALL || ret == 0) { return true; }
+
+  int sys_errno = 0;
+  auto mapped = impl::map_wolfssl_error(wsession->ssl, ssl_error, sys_errno);
+  if (mapped == ErrorCode::Fatal) {
+    if (err) {
+      err->code = mapped;
+      err->backend_code = static_cast<uint64_t>(ssl_error);
+      err->sys_errno = sys_errno;
+    }
+    impl::wolfssl_last_error() = static_cast<uint64_t>(ssl_error);
+    return true;
+  }
+  return false;
+}
+
+inline bool is_peer_closed(session_t session, socket_t sock) {
+  return is_peer_closed(session, sock, nullptr);
 }
 
 inline cert_t get_peer_cert(const_session_t session) {
