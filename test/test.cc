@@ -17652,6 +17652,87 @@ void ClientCertMissing(const ClientCertServerSetup &setup = nullptr) {
 
 TEST(SSLClientServerTest, ClientCertMissing) { ClientCertMissing(); }
 
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+// Under TLS 1.3 the server refuses a client certificate after the client's
+// side of the handshake is done. A client that writes its request once the
+// alert has arrived fails the write on it, and what fails after the write
+// must not hide the alert from the Result (#2718). The server either drains,
+// half-closed, after the alert until the client hangs up, or closes as
+// SSLServer does.
+TEST(SSLClientServerTest, ClientCertRefusalSurvivesFailedWrite) {
+  for (auto drain_after_alert : {true, false}) {
+    SCOPED_TRACE(drain_after_alert);
+    SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE,
+                  CLIENT_CA_CERT_FILE);
+    ASSERT_TRUE(svr.is_valid());
+    if (drain_after_alert) {
+      SSL_CTX_set_info_callback(
+          static_cast<SSL_CTX *>(svr.tls_context()),
+          [](const SSL *ssl, int where, int alert) {
+            if (!(where & SSL_CB_WRITE_ALERT) ||
+                (alert >> 8) != SSL3_AL_FATAL) {
+              return;
+            }
+            auto sock = static_cast<socket_t>(SSL_get_fd(ssl));
+#ifdef _WIN32
+            ::shutdown(sock, SD_SEND);
+#else
+            ::shutdown(sock, SHUT_WR);
+#endif
+            auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            char buf[1024];
+            while (std::chrono::steady_clock::now() < deadline &&
+                   detail::select_read(sock, 0, 200000) > 0 &&
+                   detail::read_socket(sock, buf, sizeof(buf), 0) > 0) {}
+          });
+    }
+    svr.Get("/test", [](const Request &, Response &) { FAIL(); });
+    svr.Post("/test", [](const Request &, Response &) { FAIL(); });
+
+    auto port = svr.bind_to_any_port(HOST);
+    ASSERT_LT(0, port);
+    thread t = thread([&]() { svr.listen_after_bind(); });
+    auto se = detail::scope_exit([&] {
+      svr.stop();
+      t.join();
+      ASSERT_FALSE(svr.is_running());
+    });
+    svr.wait_until_ready();
+
+    // cert.pem is not issued by the client CA, so the server refuses it
+    SSLClient cli(HOST, port, SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
+    cli.enable_server_certificate_verification(false);
+    // Holds the end of the handshake until the alert has arrived
+    SSL_CTX_set_info_callback(
+        static_cast<SSL_CTX *>(cli.tls_context()),
+        [](const SSL *ssl, int where, int) {
+          if (where & SSL_CB_HANDSHAKE_DONE) {
+            detail::select_read(static_cast<socket_t>(SSL_get_fd(ssl)), 5, 0);
+          }
+        });
+
+    // The body goes out after Expect: 100-continue
+    for (auto with_body : {false, true}) {
+      SCOPED_TRACE(with_body);
+      auto res = with_body
+                     ? cli.Post("/test", std::string(2048, 'x'), "text/plain")
+                     : cli.Get("/test");
+      ASSERT_FALSE(res);
+      EXPECT_TRUE(res.error() == Error::Write || res.error() == Error::Read)
+          << to_string(res.error());
+      EXPECT_EQ(static_cast<int>(tls::ErrorCode::Fatal), res.ssl_error());
+      auto backend_err =
+          static_cast<decltype(ERR_get_error())>(res.ssl_backend_error());
+      EXPECT_EQ(ERR_LIB_SSL, ERR_GET_LIB(backend_err))
+          << std::hex << res.ssl_backend_error();
+      EXPECT_EQ(SSL_R_TLSV1_ALERT_UNKNOWN_CA, ERR_GET_REASON(backend_err))
+          << std::hex << res.ssl_backend_error();
+    }
+  }
+}
+#endif
+
 // A server that requires client certificates must keep requiring them after
 // setup changes it, and keep accepting a client that has one
 void ClientCertStillRequired(const ClientCertServerSetup &setup) {
@@ -35718,6 +35799,58 @@ TEST(KeepAliveParkingTest, FailedTlsHandshakeClosesTheConnection) {
   EXPECT_TRUE(sees_eof(plain, in_ms(1000)));
   EXPECT_NE(0, svr.ssl_last_error());
 }
+
+#ifndef _WIN32
+// A client whose handshake fails while it is still sending, e.g. the rest of
+// its handshake after the alert that refused its certificate, must not get a
+// RST for the bytes the server left unread: it would fail the client's next
+// write before the client has read the alert (#2718). The server drains them
+// before it closes, as after a completed handshake.
+TEST(SSLServerTest, FailedHandshakeIsDrainedBeforeClosing) {
+  using namespace parking_test;
+  for (auto parking : {false, true}) {
+    SCOPED_TRACE(parking);
+    SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
+    ASSERT_TRUE(svr.is_valid());
+    serve_ok(svr, threads(1));
+    svr.set_keep_alive_parking(parking);
+    RunningServer running(svr);
+    Sockets socks;
+
+    // Not TLS, so the handshake fails on the first bytes, with most of what
+    // the client sent unread
+    auto plain = socks.connect(running.port);
+    ASSERT_NE(INVALID_SOCKET, plain);
+    std::string req = "POST / HTTP/1.1\r\nHost: localhost\r\n"
+                      "Content-Length: 65536\r\n\r\n";
+    req.append(65536, 'x');
+    size_t sent = 0;
+    while (sent < req.size()) {
+      auto n_sent =
+          detail::send_socket(plain, req.data() + sent, req.size() - sent, 0);
+      ASSERT_GT(n_sent, 0);
+      sent += static_cast<size_t>(n_sent);
+    }
+
+    // Up to the FIN, past an alert if the server sent one
+    auto deadline = in_ms(1000);
+    ssize_t n = 1;
+    char buf[1024];
+    while (n > 0 && readable_by(plain, deadline)) {
+      n = detail::read_socket(plain, buf, sizeof(buf), 0);
+    }
+    EXPECT_EQ(0, n);
+
+    // Wait past the server's default 100 ms drain window so final close() has
+    // run before checking for any RST.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    int err = 0;
+    socklen_t len = sizeof(err);
+    ASSERT_EQ(0, getsockopt(plain, SOL_SOCKET, SO_ERROR, &err, &len));
+    EXPECT_EQ(0, err) << strerror(err);
+  }
+}
+#endif
 
 TEST(KeepAliveParkingTest, StopClosesParkedTlsConnections) {
   using namespace parking_test;
