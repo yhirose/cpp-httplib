@@ -11571,11 +11571,14 @@ public:
   void set_readable_hint() { readable_hint_ = true; }
 
   // The error from the last read() or write() that failed in the TLS layer,
-  // with code Success if none did
+  // with code Success if none did. A fatal error that carries the backend's
+  // code, such as a fatal alert from the peer, is kept over the failures that
+  // follow it on the session.
   const tls::TlsError &tls_error() const { return tls_error_; }
 
 private:
   bool ensure_readable();
+  void set_tls_error(const tls::TlsError &err);
 
   socket_t sock_;
   tls::session_t session_;
@@ -14261,6 +14264,17 @@ inline bool SSLSocketStream::ensure_readable() {
   return wait_readable();
 }
 
+// A session that failed fails every later call too, but only the first
+// failure carries the backend's code for why: OpenSSL 4 reports the later
+// calls as SSL_ERROR_SSL with the error queue already emptied (#2718).
+inline void SSLSocketStream::set_tls_error(const tls::TlsError &err) {
+  if (tls_error_.code == tls::ErrorCode::Fatal &&
+      tls_error_.backend_code != 0) {
+    return;
+  }
+  tls_error_ = err;
+}
+
 inline bool SSLSocketStream::is_peer_alive() const {
   return !tls::is_peer_closed(session_, sock_);
 }
@@ -14272,7 +14286,7 @@ inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
     if (ret == 0 || err.code == tls::ErrorCode::PeerClosed) {
       error_ = Error::ConnectionClosed;
     } else if (ret < 0) {
-      tls_error_ = err;
+      set_tls_error(err);
     }
     return ret;
   } else if (ensure_readable()) {
@@ -14300,7 +14314,7 @@ inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
         }
       }
       assert(ret < 0);
-      tls_error_ = err;
+      set_tls_error(err);
     } else if (ret == 0 || err.code == tls::ErrorCode::PeerClosed) {
       error_ = Error::ConnectionClosed;
     }
@@ -14336,7 +14350,7 @@ inline ssize_t SSLSocketStream::write(const char *ptr, size_t size) {
         }
       }
       assert(ret < 0);
-      tls_error_ = err;
+      set_tls_error(err);
     }
     return ret;
   }
@@ -14589,14 +14603,10 @@ struct Server::KeepAliveConnection {
   // From the worker that served it.
   void close_served(bool graceful) {
     assert(sock != INVALID_SOCKET);
-    if (opened) {
-      shut_down(graceful);
-      detail::drain_and_close_socket(sock);
-    } else {
-      // It never got as far as a request, e.g. a failed TLS handshake.
-      detail::shutdown_socket(sock);
-      detail::close_socket(sock);
-    }
+    // One that never got as far as a request, e.g. after a failed TLS
+    // handshake, is drained too. See SSLServer::process_and_close_socket().
+    if (opened) { shut_down(graceful); }
+    detail::drain_and_close_socket(sock);
     sock = INVALID_SOCKET;
   }
 
@@ -20562,8 +20572,10 @@ inline tls::session_t SSLServer::start_session(socket_t sock) {
 inline bool SSLServer::process_and_close_socket(socket_t sock) {
   auto session = start_session(sock);
   if (!session) {
-    detail::shutdown_socket(sock);
-    detail::close_socket(sock);
+    // Drained as after a completed handshake. A client still sending the rest
+    // of its handshake would otherwise be answered with a RST, which can fail
+    // its next write before it has read the alert that refused it (#2718).
+    detail::drain_and_close_socket(sock);
     return false;
   }
 
