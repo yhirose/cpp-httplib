@@ -78,6 +78,7 @@ bool set_server_cert_file(ctx_t ctx, const char *cert_path,
                           const char *key_path, const char *password);
 ctx_t create_client_context();
 void set_verify_client(ctx_t ctx, bool require);
+bool set_min_version(ctx_t ctx, Version version);
 session_t create_session(ctx_t ctx, socket_t sock);
 void free_session(session_t session);
 bool connect_nonblocking(session_t session, socket_t sock, time_t timeout_sec,
@@ -88,6 +89,8 @@ bool accept_nonblocking(session_t session, socket_t sock, time_t timeout_sec,
                         const std::function<bool()> &interrupted);
 ssize_t read(session_t session, void *buf, size_t len, TlsError &err);
 ssize_t write(session_t session, const void *buf, size_t len, TlsError &err);
+bool is_peer_closed(session_t session, socket_t sock, TlsError *err);
+uint64_t peek_error();
 void shutdown(session_t session, bool graceful);
 #ifdef CPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN
 namespace impl {
@@ -17651,6 +17654,102 @@ void ClientCertMissing(const ClientCertServerSetup &setup = nullptr) {
 }
 
 TEST(SSLClientServerTest, ClientCertMissing) { ClientCertMissing(); }
+
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+// Regression test for #2718: when a TLS 1.3 server rejects a client
+// certificate after the client's handshake completes, is_peer_closed() must
+// report the peer as closed, preserve the fatal alert in TlsError, and leave
+// the backend error queue clean.
+TEST(SSLClientServerTest, IsPeerClosedCapturesFatalAlert) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE, CLIENT_CA_CERT_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  svr.Get("/test", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  ASSERT_LT(0, port);
+  thread t([&]() { svr.listen_after_bind(); });
+  auto svr_guard = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  socket_t sock = ::socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_NE(INVALID_SOCKET, sock);
+  auto sock_guard = detail::scope_exit([&] { detail::close_socket(sock); });
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(0,
+            ::connect(sock, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)));
+
+  auto ctx = tls::create_client_context();
+  ASSERT_NE(nullptr, ctx);
+  tls::set_min_version(ctx, tls::Version::TLS1_3);
+  tls::set_verify_client(ctx, false);
+  auto session = tls::create_session(ctx, sock);
+  ASSERT_NE(nullptr, session);
+  auto tls_guard = detail::scope_exit([&] {
+    tls::free_session(session);
+    tls::free_context(ctx);
+  });
+
+  tls::TlsError connect_err;
+  ASSERT_TRUE(
+      tls::connect_nonblocking(session, sock, 5, 0, &connect_err, nullptr));
+
+  // Wait for the server's post-handshake fatal alert to arrive.
+  ASSERT_GT(detail::select_read(sock, 5, 0), 0);
+
+  tls::TlsError err;
+  err.code = tls::ErrorCode::Success;
+  EXPECT_TRUE(tls::is_peer_closed(session, sock, &err));
+  EXPECT_EQ(tls::ErrorCode::Fatal, err.code);
+  EXPECT_NE(0UL, err.backend_code);
+  EXPECT_EQ(0UL, tls::peek_error());
+}
+#endif
+
+// Regression test for #2718: sending a request with a large body when the
+// server rejects the client certificate must preserve the fatal TLS alert even
+// if the failure occurs on write.
+TEST(SSLClientServerTest, ClientCertRejectedLargeBodyPreservesFatalAlert) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE, CLIENT_CA_CERT_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  svr.Post("/upload", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  ASSERT_LT(0, port);
+  thread t([&]() { svr.listen_after_bind(); });
+  auto svr_guard = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  std::string body(256 * 1024, 'x');
+  SSLClient cli(HOST, port);
+  cli.set_connection_timeout(30);
+  cli.enable_server_certificate_verification(false);
+
+  auto res = cli.Post("/upload", body, "text/plain");
+  ASSERT_FALSE(res);
+  EXPECT_TRUE(res.error() == Error::SSLConnection ||
+              res.error() == Error::Write || res.error() == Error::Read)
+      << to_string(res.error());
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+  EXPECT_EQ(static_cast<int>(tls::ErrorCode::Fatal), res.ssl_error());
+#else
+  EXPECT_NE(0, res.ssl_error());
+#endif
+  EXPECT_NE(0UL, res.ssl_backend_error());
+}
 
 // A server that requires client certificates must keep requiring them after
 // setup changes it, and keep accepting a client that has one
