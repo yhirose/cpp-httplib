@@ -18271,7 +18271,8 @@ ClientImpl::send_with_content_provider_and_receiver(
   if (enc.first && !content_provider_without_length) {
     auto &compressor = enc.first;
 
-    if (content_provider) {
+    // An empty provider still needs a complete compressed stream.
+    if (content_provider && content_length > 0) {
       auto ok = true;
       auto finished = false;
       size_t offset = 0;

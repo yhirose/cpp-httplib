@@ -14702,6 +14702,66 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
   EXPECT_FALSE(smuggled);
 }
 
+#if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
+    defined(CPPHTTPLIB_ZSTD_SUPPORT)
+TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
+  Server svr;
+  svr.Post("/", [](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  });
+
+  svr.Get("/next", [](const Request &, Response &res) {
+    res.set_content("next", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_compress(true);
+  cli.set_keep_alive(true);
+  std::string sent_body;
+  cli.set_logger(
+      [&](const Request &req, const Response &) { sent_body = req.body; });
+  for (const auto &input : {std::string(), std::string("x")}) {
+    SCOPED_TRACE(input.size());
+    auto control = cli.Post("/", input, "text/plain");
+    ASSERT_TRUE(control) << to_string(control.error());
+    EXPECT_EQ(input, control->body);
+    const auto compressed_body = sent_body;
+
+    size_t provider_calls = 0;
+    auto res = cli.Post(
+        "/", {{"Content-Length", std::to_string(input.size())}}, input.size(),
+        [&](size_t offset, size_t length, DataSink &sink) {
+          ++provider_calls;
+          return sink.write(input.data() + offset, length);
+        },
+        "text/plain");
+
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status);
+    EXPECT_EQ(input, res->body);
+    EXPECT_EQ(input.empty() ? 0u : 1u, provider_calls);
+    EXPECT_EQ(compressed_body, sent_body);
+    EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
+    EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+    EXPECT_EQ(sent_body.size(),
+              res.get_request_header_value_u64("Content-Length"));
+
+    auto next = cli.Get("/next");
+    ASSERT_TRUE(next) << to_string(next.error());
+    EXPECT_EQ(StatusCode::OK_200, next->status);
+    EXPECT_EQ("next", next->body);
+  }
+}
+#endif
+
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 TEST(DataSinkTest, CompressedRequestProviderThatFinishesEarlyFails) {
   // The compressed path builds the whole body before connecting, so this
