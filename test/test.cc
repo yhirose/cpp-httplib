@@ -8954,6 +8954,18 @@ TEST_F(ServerTest, CaseInsensitiveHeaderName) {
   EXPECT_EQ("Hello World!", res->body);
 }
 
+// The client frames the body it is given, so a body chunked by hand is sent
+// by swapping the framing headers as they are written.
+template <typename ClientT>
+static void send_body_as_chunked(ClientT &cli,
+                                 const char *transfer_encoding = "chunked") {
+  cli.set_header_writer([=](Stream &strm, Headers &headers) {
+    headers.erase("Content-Length");
+    headers.emplace("Transfer-Encoding", transfer_encoding);
+    return detail::write_headers(strm, headers);
+  });
+}
+
 TEST_F(ServerTest, CaseInsensitiveTransferEncoding) {
   Request req;
   req.method = "POST";
@@ -8968,10 +8980,8 @@ TEST_F(ServerTest, CaseInsensitiveTransferEncoding) {
   req.headers.emplace("Accept", "*/*");
   req.headers.emplace("User-Agent", "cpp-httplib/0.1");
   req.headers.emplace("Content-Type", "text/plain");
-  req.headers.emplace("Content-Length", "0");
-  req.headers.emplace(
-      "Transfer-Encoding",
-      "Chunked"); // Note, "Chunked" rather than typical "chunked".
+  // Note, "Chunked" rather than typical "chunked".
+  send_body_as_chunked(cli_, "Chunked");
 
   // Client does not chunk, so make a chunked body manually.
   req.body = "4\r\ndech\r\nf\r\nunked post body\r\n0\r\n\r\n";
@@ -8997,8 +9007,7 @@ static void expect_chunked_body_status(ClientT &cli, const char *body,
   host_and_port += std::to_string(PORT);
 
   req.headers.emplace("Host", host_and_port.c_str());
-  req.headers.emplace("Content-Length", "0");
-  req.headers.emplace("Transfer-Encoding", "chunked");
+  send_body_as_chunked(cli);
   req.body = body;
 
   auto res = std::make_shared<Response>();
@@ -9600,8 +9609,7 @@ TEST_F(ServerTest, LargeChunkedPost) {
   req.headers.emplace("Accept", "*/*");
   req.headers.emplace("User-Agent", "cpp-httplib/0.1");
   req.headers.emplace("Content-Type", "text/plain");
-  req.headers.emplace("Content-Length", "0");
-  req.headers.emplace("Transfer-Encoding", "chunked");
+  send_body_as_chunked(cli_);
 
   std::string long_string(30 * 1024u, 'a');
   std::string chunk = "7800\r\n" + long_string + "\r\n";
@@ -14868,6 +14876,168 @@ TEST(ClientRequestFramingTest, ChunkedProviderDropsCallerContentLength) {
   EXPECT_EQ(body, received);
   EXPECT_EQ(0u, content_length_count);
   EXPECT_TRUE(has_transfer_encoding);
+}
+
+// "<Content-Length count>:<its value>:<Transfer-Encoding count>:<body>"
+static std::string framing_seen(const Request &req) {
+  return std::to_string(req.get_header_value_count("Content-Length")) + ":" +
+         req.get_header_value("Content-Length") + ":" +
+         std::to_string(req.get_header_value_count("Transfer-Encoding")) + ":" +
+         req.body;
+}
+
+TEST(ClientRequestFramingTest, FramingDescribesTheBodySent) {
+  Server svr;
+  auto handler = [](const Request &req, Response &res) {
+    res.set_content(framing_seen(req), "text/plain");
+  };
+  svr.Post("/", handler);
+  svr.Delete("/", handler);
+  svr.Put("/digest", [&](const Request &req, Response &res) {
+    if (req.has_header("Authorization")) {
+      handler(req, res);
+    } else {
+      res.status = StatusCode::Unauthorized_401;
+      res.set_header("WWW-Authenticate",
+                     R"(Digest realm="r", qop="auth", nonce="n")");
+    }
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  const std::string body = "abc";
+  const Headers short_length = {{"Content-Length", "1"}};
+  const Headers chunked = {{"Transfer-Encoding", "chunked"}};
+  auto sized = [&](size_t offset, size_t length, DataSink &sink) {
+    return sink.write(body.data() + offset, length);
+  };
+  auto unsized = [&](size_t /*offset*/, DataSink &sink) {
+    sink.write(body.data(), body.size());
+    sink.done();
+    return true;
+  };
+  auto seen = [](const Result &res) {
+    return res ? res->body : to_string(res.error());
+  };
+  auto seen_by_stream = [](ClientImpl::StreamHandle handle) {
+    stream::Result res(std::move(handle));
+    return res ? res.read_all() : to_string(res.error());
+  };
+
+  struct Case {
+    const char *name;
+    std::function<std::string(Client &)> send;
+    const char *expected;
+  };
+  std::vector<Case> cases = {
+      {"body with a short Content-Length",
+       [&](Client &cli) {
+         return seen(cli.Post("/", short_length, body, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"body with Transfer-Encoding",
+       [&](Client &cli) {
+         return seen(cli.Post("/", chunked, body, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"sized provider with a short Content-Length",
+       [&](Client &cli) {
+         return seen(
+             cli.Post("/", short_length, body.size(), sized, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"chunked provider with Transfer-Encoding",
+       [&](Client &cli) {
+         return seen(cli.Post("/", chunked, unsized, "text/plain"));
+       },
+       "0::1:abc"},
+      {"default headers",
+       [&](Client &cli) {
+         cli.set_default_headers(
+             {{"Content-Length", "1"}, {"Transfer-Encoding", "chunked"}});
+         return seen(cli.Post("/", body, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"POST without a body, with Content-Length",
+       [&](Client &cli) {
+         return seen(cli.Post("/", Headers{{"Content-Length", "0"}}));
+       },
+       "1:0:0:"},
+      {"DELETE without a body, with Content-Length",
+       [&](Client &cli) {
+         return seen(cli.Delete("/", Headers{{"Content-Length", "3"}}));
+       },
+       "1:0:0:"},
+      {"Request sent again with another body",
+       [&](Client &cli) {
+         Request req;
+         req.method = "POST";
+         req.path = "/";
+         req.body = body;
+         Response res;
+         auto error = Error::Success;
+         cli.send(req, res, error);
+         req.body = "abcdefgh";
+         return seen(cli.send(req));
+       },
+       "1:8:0:abcdefgh"},
+      {"Request with a chunked provider",
+       [&](Client &cli) {
+         Request req;
+         req.method = "POST";
+         req.path = "/";
+         req.is_chunked_content_provider_ = true;
+         req.content_provider_ = [&](size_t offset, size_t /*length*/,
+                                     DataSink &sink) {
+           if (offset == 0) {
+             sink.write(body.data(), body.size());
+           } else {
+             sink.done();
+           }
+           return true;
+         };
+         return seen(cli.send(req));
+       },
+       "0::1:abc"},
+      {"stream with a short Content-Length",
+       [&](Client &cli) {
+         return seen_by_stream(
+             cli.open_stream("POST", "/", {}, short_length, body));
+       },
+       "1:3:0:abc"},
+      {"stream without a body",
+       [&](Client &cli) {
+         return seen_by_stream(cli.open_stream("POST", "/"));
+       },
+       "1:0:0:"},
+#ifdef CPPHTTPLIB_SSL_ENABLED
+      {"Digest retry without a body",
+       [&](Client &cli) {
+         cli.set_digest_auth("hello", "world");
+         return seen(cli.Put("/digest"));
+       },
+       "1:0:0:"},
+#endif
+  };
+
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    Client cli(HOST, port);
+    EXPECT_EQ(c.expected, c.send(cli));
+  }
+
+  // Framed after the header check, so an invalid value still fails the request
+  Client cli(HOST, port);
+  auto res = cli.Post("/", Headers{{"Content-Length", "1\r\nX: y"}}, unsized,
+                      "text/plain");
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::InvalidHeaders, res.error());
 }
 
 TEST(ErrorHandlerWithContentProviderTest, ErrorHandler) {

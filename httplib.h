@@ -3909,7 +3909,7 @@ std::string make_host_and_port_string(const std::string &host, int port,
                                       bool is_ssl);
 
 template <typename T>
-bool check_and_write_headers(Stream &strm, Headers &headers, T header_writer,
+bool check_and_write_headers(Stream &strm, Request &req, T header_writer,
                              Error &error);
 
 bool write_data(Stream &strm, const char *d, size_t l);
@@ -11429,6 +11429,29 @@ inline bool is_host(const std::string &s) {
 
 } // namespace fields
 
+// Sets the Content-Length or Transfer-Encoding framing the body a client
+// writes after the head of `req`. Only the library sets them: one from the
+// caller or the default headers could describe some other body.
+inline void set_request_framing_headers(Request &req) {
+  // A request without a body may still say that it has none.
+  auto wants_length = req.has_header("Content-Length");
+  req.headers.erase("Content-Length");
+  req.headers.erase("Transfer-Encoding");
+
+  if (!req.body.empty()) {
+    req.set_header("Content-Length", std::to_string(req.body.size()));
+  } else if (req.content_provider_) {
+    if (req.is_chunked_content_provider_) {
+      req.set_header("Transfer-Encoding", "chunked");
+    } else {
+      req.set_header("Content-Length", std::to_string(req.content_length_));
+    }
+  } else if (wants_length || req.method == "POST" || req.method == "PUT" ||
+             req.method == "PATCH") {
+    req.set_header("Content-Length", "0");
+  }
+}
+
 // Built in memory first, like ClientImpl::write_request, so a rejected header
 // never leaves a partial request on the wire.
 inline bool write_request_head(Stream &strm, Request &req, Error &error) {
@@ -11437,7 +11460,7 @@ inline bool write_request_head(Stream &strm, Request &req, Error &error) {
     error = Error::Write;
     return false;
   }
-  if (!check_and_write_headers(bstrm, req.headers, write_headers, error)) {
+  if (!check_and_write_headers(bstrm, req, write_headers, error)) {
     return false;
   }
   const auto &data = bstrm.get_buffer();
@@ -14181,15 +14204,17 @@ inline bool host_matches_no_proxy(const NormalizedTarget &target,
 }
 
 template <typename T>
-inline bool check_and_write_headers(Stream &strm, Headers &headers,
-                                    T header_writer, Error &error) {
-  for (const auto &h : headers) {
+inline bool check_and_write_headers(Stream &strm, Request &req, T header_writer,
+                                    Error &error) {
+  for (const auto &h : req.headers) {
     if (!detail::fields::is_field_valid(h.first, h.second)) {
       error = Error::InvalidHeaders;
       return false;
     }
   }
-  if (header_writer(strm, headers) <= 0) {
+  // After the check, so that an invalid value is rejected, not replaced
+  set_request_framing_headers(req);
+  if (header_writer(strm, req.headers) <= 0) {
     error = Error::Write;
     return false;
   }
@@ -17305,13 +17330,8 @@ inline void ClientImpl::prepare_default_headers(Request &r, bool for_stream,
     detail::add_default_user_agent_header(r);
   }
 
-  if (!r.body.empty()) {
-    if (!ct.empty() && !r.has_header("Content-Type")) {
-      r.headers.emplace("Content-Type", ct);
-    }
-    if (!r.has_header("Content-Length")) {
-      r.headers.emplace("Content-Length", std::to_string(r.body.size()));
-    }
+  if (!r.body.empty() && !ct.empty() && !r.has_header("Content-Type")) {
+    r.headers.emplace("Content-Type", ct);
   }
 }
 
@@ -17405,7 +17425,7 @@ inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req) {
       return handle;
     }
 
-    if (!detail::check_and_write_headers(bstrm, req.headers, header_writer_,
+    if (!detail::check_and_write_headers(bstrm, req, header_writer_,
                                          handle.error)) {
       handle.response.reset();
       return handle;
@@ -18107,22 +18127,6 @@ inline bool ClientImpl::write_request(Stream &strm, Request &req,
   }
   prepare_default_headers(req, false, ct_for_defaults);
 
-  if (req.body.empty()) {
-    if (req.content_provider_) {
-      if (!req.is_chunked_content_provider_) {
-        if (!req.has_header("Content-Length")) {
-          auto length = std::to_string(req.content_length_);
-          req.set_header("Content-Length", length);
-        }
-      }
-    } else {
-      if (req.method == "POST" || req.method == "PUT" ||
-          req.method == "PATCH") {
-        req.set_header("Content-Length", "0");
-      }
-    }
-  }
-
   add_credential_headers(req);
 
   // Request line and headers
@@ -18148,8 +18152,7 @@ inline bool ClientImpl::write_request(Stream &strm, Request &req,
       rejected_locally = true;
       return false;
     }
-    if (!detail::check_and_write_headers(bstrm, req.headers, header_writer_,
-                                         error)) {
+    if (!detail::check_and_write_headers(bstrm, req, header_writer_, error)) {
       rejected_locally = true;
       return false;
     }
@@ -18263,11 +18266,6 @@ ClientImpl::send_with_content_provider_and_receiver(
 
   if (enc.second) { req.set_header("Content-Encoding", enc.second); }
 
-  // A compressed or chunked body is framed by the library, not the caller
-  if (enc.second || content_provider_without_length) {
-    req.headers.erase("Content-Length");
-  }
-
   if (enc.first && !content_provider_without_length) {
     auto &compressor = enc.first;
 
@@ -18340,7 +18338,6 @@ ClientImpl::send_with_content_provider_and_receiver(
       req.content_provider_ = detail::ContentProviderAdapter(
           std::move(content_provider_without_length));
       req.is_chunked_content_provider_ = true;
-      req.set_header("Transfer-Encoding", "chunked");
     } else {
       req.body.assign(body, content_length);
     }
