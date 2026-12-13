@@ -18064,14 +18064,19 @@ inline bool ClientImpl::redirect(Request &req, Response &res, Error &error) {
   auto next_path = std::move(uc.path);
   auto next_query = std::move(uc.query);
 
+  // An absolute URI or a network-path reference ("//host/path") names its
+  // own authority, so a missing port there is the default port of the scheme
+  // (RFC 3986 3.2.3 and 5.2.2), not the port of this client.
+  auto has_authority = !next_scheme.empty() || !next_host.empty();
+  if (next_scheme.empty()) { next_scheme = scheme; }
+
   auto next_port = port_;
   if (!port_str.empty()) {
     if (!detail::parse_port(port_str, next_port)) { return false; }
-  } else if (!next_scheme.empty()) {
+  } else if (has_authority) {
     next_port = next_scheme == "https" ? 443 : 80;
   }
 
-  if (next_scheme.empty()) { next_scheme = scheme; }
   if (next_host.empty()) { next_host = host_; }
   if (next_path.empty()) { next_path = "/"; }
   // An absolute or absolute-path location can have dot segments too.

@@ -5272,6 +5272,48 @@ TEST(RedirectToDifferentPort, BareHostAndPortIsNotFollowed) {
   EXPECT_EQ("target", res->body);
 }
 
+// A network-path reference without a port names the default port of the
+// scheme (RFC 3986 3.2.3 and 5.2.2), not the port of the redirecting server.
+TEST(RedirectToDifferentPort, NetworkPathWithoutPortUsesDefaultPort) {
+  Server svr;
+  std::atomic<int> target_hits{0};
+  svr.Get("/redir", [&](const Request &req, Response &res) {
+    res.set_redirect(req.get_param_value("to"));
+  });
+  svr.Get("/target", [&](const Request & /*req*/, Response &res) {
+    target_hits++;
+    res.set_content("target", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port("127.0.0.1");
+  auto thread = std::thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    thread.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  Client cli("127.0.0.1", port);
+  cli.set_follow_location(true);
+  cli.set_connection_timeout(1);
+
+  for (const auto &to : {"//127.0.0.1/target", "//127.0.0.1:/target"}) {
+    cli.Get(std::string("/redir?to=") + encode_query_component(to));
+  }
+  EXPECT_EQ(0, target_hits);
+
+  // With the port given, the same server is followed
+  auto res = cli.Get("/redir?to=" +
+                     encode_query_component(
+                         "//127.0.0.1:" + std::to_string(port) + "/target"));
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("target", res->body);
+  EXPECT_EQ(1, target_hits);
+}
+
 TEST(RedirectTest, OtherStatusesWithLocationAreNotFollowed) {
   Server svr;
   std::atomic<bool> followed{false};
