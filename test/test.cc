@@ -36099,7 +36099,7 @@ TEST(SSLServerTest, FailedHandshakeClosesWithoutReset) {
     ::shutdown(plain, SHUT_WR);
 #endif
 
-    // Past an alert, if the server sent one, up to a FIN rather than an RST
+    // Read past any alert: a FIN reads as 0, an RST as -1
     auto deadline = in_ms(1000);
     auto n = ssize_t(1);
     char buf[1024];
