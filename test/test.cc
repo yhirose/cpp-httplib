@@ -9267,10 +9267,11 @@ TEST_F(ServerTest, GetStreamedWithRangeAndNonPartialStatus) {
   // multipart branch would have written one that is empty.
   check(403, "bytes=1-2, 4-5");
 
-  // 2xx but not 206: the ranges were validated, yet the Content-Length still
-  // covers the whole representation.
+  // 2xx but not 206: the Range header is ignored, so an unsatisfiable one does
+  // not turn the response into a 416 either.
   check(200, "bytes=3-5");
   check(200, "bytes=1-2, 4-5");
+  check(200, "bytes=100000-100200");
 }
 
 TEST_F(ServerTest, GetStreamedWithRangeError) {

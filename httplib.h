@@ -11155,13 +11155,18 @@ inline void coalesce_ranges(Ranges &ranges, size_t content_length) {
   ranges = std::move(coalesced);
 }
 
+// Only a 206 response is served as a partial representation, and only it has
+// its `req.ranges` checked by range_error(). Under any other status the Range
+// header is ignored.
+inline bool is_partial_content(const Request &req, const Response &res) {
+  return !req.ranges.empty() && res.status == StatusCode::PartialContent_206;
+}
+
 inline bool range_error(Request &req, Response &res) {
-  if (!req.ranges.empty() && 200 <= res.status && res.status < 300) {
+  if (is_partial_content(req, res)) {
     if (res.body.empty() && res.content_provider_ && res.content_length_ == 0) {
       req.ranges.clear();
-      if (res.status == StatusCode::PartialContent_206) {
-        res.status = StatusCode::OK_200;
-      }
+      res.status = StatusCode::OK_200;
       return false;
     }
 
@@ -13272,13 +13277,6 @@ inline void prefer_assigned_body(Response &res) {
 inline bool body_allowed_for_status(int status) {
   return status >= 200 && status != StatusCode::NoContent_204 &&
          status != StatusCode::NotModified_304;
-}
-
-// Only a 206 response is served as a partial representation. range_error()
-// validates `req.ranges` only for a 2xx status, so slicing under any other
-// status would start from an unchecked offset.
-inline bool is_partial_content(const Request &req, const Response &res) {
-  return !req.ranges.empty() && res.status == StatusCode::PartialContent_206;
 }
 
 // Sets the Content-Length or Transfer-Encoding framing the body that
