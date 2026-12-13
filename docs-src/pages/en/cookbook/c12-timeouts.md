@@ -14,6 +14,8 @@ The client has three kinds of timeouts, each set independently.
 
 Over HTTPS, the connection timeout also bounds the whole TLS handshake. A handshake that doesn't finish in time fails with `Error::SSLConnection`.
 
+When the host has several addresses, such as IPv6 and IPv4, the client starts the next one as soon as an attempt fails, or after 250 milliseconds without an answer, and uses the first that connects. The connection timeout covers all of the attempts together. The delay can be changed with the `CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND` macro.
+
 ## Basic usage
 
 ```cpp

@@ -132,6 +132,24 @@ jobs:
       - name: build and run ThreadPool test
         run: cd test && make test_thread_pool && ./test_thread_pool
 
+  ubuntu-tsan:
+    runs-on: ubuntu-latest
+    if: >
+      (github.event_name == 'push') ||
+      (github.event_name == 'pull_request'  &&
+       github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.test_linux == 'true')
+    name: ubuntu (openssl, tsan)
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libcurl4-openssl-dev zlib1g-dev libbrotli-dev libzstd-dev
+      - name: build and run tests with ThreadSanitizer (OpenSSL)
+        run: cd test && make test_openssl_parallel SANITIZER=thread
+
   # Ubuntu 26.04's apt ships Mbed TLS 3.6, giving 3.x coverage that
   # ubuntu-latest (24.04 = 2.28) and macOS (Homebrew = 4.x) no longer provide.
   # Uses the 26.04 public-preview image; fold into the main ubuntu matrix once

@@ -26,6 +26,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -3145,6 +3146,74 @@ TEST(GetAddrInfoAsyncCancelTest, ClientGetMultiThread) {
 
 #endif // __linux__ && __GLIBC__ && CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
 
+#if defined(CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO) && !defined(__APPLE__)
+
+// Forward declarations for split builds, as above. macOS is left out: its
+// CFHost lookup builds the list itself, so the list need not match the one
+// from getaddrinfo() field for field.
+namespace httplib {
+namespace detail {
+int getaddrinfo_with_timeout(const char *node, const char *service,
+                             const struct addrinfo *hints,
+                             struct addrinfo **res, time_t timeout_sec);
+void freeaddrinfo_with_timeout(struct addrinfo *res);
+} // namespace detail
+} // namespace httplib
+
+// Regression test for #2720
+TEST(GetAddrInfoWithTimeoutTest, ReturnsSameListAsGetAddrInfo) {
+  auto collect_endpoints = [](const struct addrinfo *list) {
+    std::vector<std::tuple<int, int, std::string, std::string>> out;
+    for (auto p = list; p; p = p->ai_next) {
+      char host_buf[NI_MAXHOST] = {};
+      char serv_buf[NI_MAXSERV] = {};
+      int rc = getnameinfo(p->ai_addr, static_cast<socklen_t>(p->ai_addrlen),
+                           host_buf, sizeof(host_buf), serv_buf,
+                           sizeof(serv_buf), NI_NUMERICHOST | NI_NUMERICSERV);
+      EXPECT_EQ(0, rc);
+      out.emplace_back(p->ai_family, p->ai_socktype, std::string(host_buf),
+                       std::string(serv_buf));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+
+  auto expect_same_list = [&](const char *node, const char *service,
+                              int flags) {
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = flags;
+
+    struct addrinfo *expected = nullptr;
+    ASSERT_EQ(0, getaddrinfo(node, service, &hints, &expected));
+    auto se = detail::scope_exit([&] { freeaddrinfo(expected); });
+    auto expected_addrs = collect_endpoints(expected);
+
+    for (time_t timeout_sec : {0, 2}) {
+      struct addrinfo *actual = nullptr;
+      ASSERT_EQ(0, detail::getaddrinfo_with_timeout(node, service, &hints,
+                                                    &actual, timeout_sec));
+      auto se2 = detail::scope_exit(
+          [&] { detail::freeaddrinfo_with_timeout(actual); });
+
+      auto actual_addrs = collect_endpoints(actual);
+      EXPECT_EQ(expected_addrs, actual_addrs)
+          << "address list mismatch with timeout_sec=" << timeout_sec;
+    }
+  };
+
+  expect_same_list("localhost", "80", 0);
+#ifdef _WIN32
+  // A null node is the wildcard address with AI_PASSIVE. Passed to
+  // GetAddrInfoExW() as an empty name, it came back as every local address.
+  expect_same_list(nullptr, "80", AI_PASSIVE);
+#endif
+}
+
+#endif // CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO && !__APPLE__
+
 TEST(ConnectionErrorTest, InvalidHost) {
   auto host = "-abcde.com";
 
@@ -3677,23 +3746,60 @@ TEST(ClientStopTest, StopEndsWaitForResponse) {
 // never answers them
 struct SilentListener {
   socket_t sock = INVALID_SOCKET;
-  sockaddr_in addr{};
+  sockaddr_storage addr{};
+  socklen_t addr_len = 0;
   int port = 0;
+  std::vector<socket_t> fillers;
 
-  explicit SilentListener(int backlog = 1) {
-    sock = ::socket(AF_INET, SOCK_STREAM, 0);
-    addr.sin_family = AF_INET;
-    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    socklen_t len = sizeof(addr);
-    if (::bind(sock, reinterpret_cast<sockaddr *>(&addr), len) != 0 ||
+  explicit SilentListener(int backlog = 1, int family = AF_INET,
+                          int port_ = 0) {
+    if (family == AF_INET6) {
+      auto a = reinterpret_cast<sockaddr_in6 *>(&addr);
+      a->sin6_family = AF_INET6;
+      a->sin6_addr = in6addr_loopback;
+      a->sin6_port = htons(static_cast<uint16_t>(port_));
+      addr_len = sizeof(*a);
+    } else {
+      auto a = reinterpret_cast<sockaddr_in *>(&addr);
+      a->sin_family = AF_INET;
+      ::inet_pton(AF_INET, "127.0.0.1", &a->sin_addr);
+      a->sin_port = htons(static_cast<uint16_t>(port_));
+      addr_len = sizeof(*a);
+    }
+    sock = ::socket(family, SOCK_STREAM, 0);
+    if (family == AF_INET6) {
+      set_socket_opt(sock, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+    }
+    if (::bind(sock, reinterpret_cast<sockaddr *>(&addr), addr_len) != 0 ||
         ::listen(sock, backlog) != 0 ||
-        ::getsockname(sock, reinterpret_cast<sockaddr *>(&addr), &len) != 0) {
+        ::getsockname(sock, reinterpret_cast<sockaddr *>(&addr), &addr_len) !=
+            0) {
       detail::close_socket(sock);
       sock = INVALID_SOCKET;
     }
-    port = ntohs(addr.sin_port);
+    port = ntohs(family == AF_INET6
+                     ? reinterpret_cast<sockaddr_in6 *>(&addr)->sin6_port
+                     : reinterpret_cast<sockaddr_in *>(&addr)->sin_port);
   }
-  ~SilentListener() { detail::close_socket(sock); }
+  ~SilentListener() {
+    for (auto filler : fillers) {
+      detail::close_socket(filler);
+    }
+    detail::close_socket(sock);
+  }
+
+#ifndef _WIN32
+  // Fills the backlog, so that further connects get no answer. Windows refuses
+  // them instead.
+  void fill_backlog() {
+    for (auto i = 0; i < 8; i++) {
+      auto filler = ::socket(addr.ss_family, SOCK_STREAM, 0);
+      ::fcntl(filler, F_SETFL, ::fcntl(filler, F_GETFL, 0) | O_NONBLOCK);
+      ::connect(filler, reinterpret_cast<const sockaddr *>(&addr), addr_len);
+      fillers.push_back(filler);
+    }
+  }
+#endif
 
   // The next connection, whose reads give up after 5 seconds
   socket_t accept() const {
@@ -3769,18 +3875,7 @@ TEST(ClientStopTest, StopAsTheConnectionOpensEndsTheRequest) {
 TEST(ClientStopTest, StopEndsAConnect) {
   SilentListener listener(0);
   ASSERT_NE(INVALID_SOCKET, listener.sock);
-  std::vector<socket_t> backlog;
-  auto close_backlog = detail::scope_exit([&] {
-    for (auto sock : backlog) {
-      detail::close_socket(sock);
-    }
-  });
-  for (int i = 0; i < 8; i++) {
-    auto sock = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-    ::connect(sock, reinterpret_cast<const sockaddr *>(&listener.addr),
-              sizeof(listener.addr));
-    backlog.push_back(sock);
-  }
+  listener.fill_backlog();
 
   Client cli("127.0.0.1", listener.port);
   cli.set_connection_timeout(std::chrono::seconds(3));
@@ -3795,6 +3890,162 @@ TEST(ClientStopTest, StopEndsAConnect) {
   }
   EXPECT_EQ(std::future_status::ready, status);
   EXPECT_EQ(Error::Canceled, ended.get());
+}
+#endif
+
+#ifndef _WIN32
+namespace connect_race_test {
+
+// Whether "localhost" resolves to both ::1 and 127.0.0.1
+bool localhost_has_both_families() {
+  struct addrinfo hints{};
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo *res = nullptr;
+  if (::getaddrinfo("localhost", "80", &hints, &res) != 0) { return false; }
+  auto v4 = false;
+  auto v6 = false;
+  for (auto rp = res; rp; rp = rp->ai_next) {
+    v4 = v4 || rp->ai_family == AF_INET;
+    v6 = v6 || rp->ai_family == AF_INET6;
+  }
+  ::freeaddrinfo(res);
+  return v4 && v6;
+}
+
+// A loopback address that never answers
+struct HangingAddress : SilentListener {
+  HangingAddress(int family, int port_) : SilentListener(1, family, port_) {
+    if (sock != INVALID_SOCKET) { fill_backlog(); }
+  }
+};
+
+// localhost:port answering on neither family
+struct HangingLocalhost {
+  HangingAddress v6{AF_INET6, 0};
+  HangingAddress v4{AF_INET, v6.port};
+};
+
+int64_t msec_since(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+} // namespace connect_race_test
+
+class ConnectRaceTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    if (!connect_race_test::localhost_has_both_families()) {
+      GTEST_SKIP() << "localhost does not resolve to both families";
+    }
+  }
+};
+
+// #2719: an address that never answers must not keep the client from the
+// next one
+TEST_F(ConnectRaceTest, HangingFirstAddressFallsBack) {
+  using namespace connect_race_test;
+
+  for (auto hanging_family : {AF_INET6, AF_INET}) {
+    HangingAddress hanging(hanging_family, 0);
+    ASSERT_NE(INVALID_SOCKET, hanging.sock);
+
+    Server svr;
+    svr.Get("/", [](const Request &, Response &res) {
+      res.set_content("ok", "text/plain");
+    });
+    if (!svr.bind_to_port(hanging_family == AF_INET6 ? "127.0.0.1" : "::1",
+                          hanging.port)) {
+      GTEST_SKIP() << "the port is taken on the other family";
+    }
+    auto t = std::thread([&] { svr.listen_after_bind(); });
+    auto se = detail::scope_exit([&] {
+      svr.stop();
+      t.join();
+    });
+    svr.wait_until_ready();
+
+    Client cli("localhost", hanging.port);
+    cli.set_connection_timeout(std::chrono::seconds(2));
+    auto start = std::chrono::steady_clock::now();
+    auto res = cli.Get("/");
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ("ok", res->body);
+    EXPECT_LT(msec_since(start), 1000);
+  }
+}
+
+// An address that fails at once lets the next one start without waiting for
+// the attempt delay
+TEST_F(ConnectRaceTest, RefusedFirstAddressFallsBackAtOnce) {
+  using namespace connect_race_test;
+
+  Server svr;
+  svr.Get("/", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+  auto port = svr.bind_to_any_port("127.0.0.1");
+  ASSERT_GT(port, 0);
+  auto t = std::thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli("localhost", port);
+  auto start = std::chrono::steady_clock::now();
+  auto res = cli.Get("/");
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_LT(msec_since(start), CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND);
+}
+
+// #1878: one connection timeout covers every address, not each of them
+TEST_F(ConnectRaceTest, AllAddressesHangingTimesOutOnce) {
+  using namespace connect_race_test;
+
+  HangingLocalhost hanging;
+  ASSERT_NE(INVALID_SOCKET, hanging.v6.sock);
+  if (hanging.v4.sock == INVALID_SOCKET) {
+    GTEST_SKIP() << "the port is taken on IPv4";
+  }
+
+  const auto timeout = 300;
+  Client cli("localhost", hanging.v6.port);
+  cli.set_connection_timeout(std::chrono::milliseconds(timeout));
+  auto start = std::chrono::steady_clock::now();
+  auto res = cli.Get("/");
+  auto elapsed = msec_since(start);
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::ConnectionTimeout, res.error());
+  EXPECT_GE(elapsed, timeout - 10);
+  EXPECT_LT(elapsed, timeout + CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND / 2);
+}
+
+TEST_F(ConnectRaceTest, StopEndsARacingConnect) {
+  using namespace connect_race_test;
+
+  HangingLocalhost hanging;
+  ASSERT_NE(INVALID_SOCKET, hanging.v6.sock);
+  if (hanging.v4.sock == INVALID_SOCKET) {
+    GTEST_SKIP() << "the port is taken on IPv4";
+  }
+
+  Client cli("localhost", hanging.v6.port);
+  cli.set_connection_timeout(std::chrono::seconds(3));
+  auto start = std::chrono::steady_clock::now();
+  auto ended =
+      std::async(std::launch::async, [&] { return cli.Get("/").error(); });
+
+  // Both attempts are in flight once the attempt delay has passed
+  std::this_thread::sleep_for(std::chrono::milliseconds(
+      CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND + 50));
+  cli.stop();
+  ASSERT_EQ(std::future_status::ready,
+            ended.wait_for(std::chrono::milliseconds(500)));
+  EXPECT_EQ(Error::Canceled, ended.get());
+  EXPECT_LT(msec_since(start), 1000);
 }
 #endif
 
@@ -5019,6 +5270,48 @@ TEST(RedirectToDifferentPort, BareHostAndPortIsNotFollowed) {
   ASSERT_TRUE(res) << to_string(res.error());
   EXPECT_EQ(StatusCode::OK_200, res->status);
   EXPECT_EQ("target", res->body);
+}
+
+// A network-path reference without a port names the default port of the
+// scheme (RFC 3986 3.2.3 and 5.2.2), not the port of the redirecting server.
+TEST(RedirectToDifferentPort, NetworkPathWithoutPortUsesDefaultPort) {
+  Server svr;
+  std::atomic<int> target_hits{0};
+  svr.Get("/redir", [&](const Request &req, Response &res) {
+    res.set_redirect(req.get_param_value("to"));
+  });
+  svr.Get("/target", [&](const Request & /*req*/, Response &res) {
+    target_hits++;
+    res.set_content("target", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port("127.0.0.1");
+  auto thread = std::thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    thread.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  Client cli("127.0.0.1", port);
+  cli.set_follow_location(true);
+  cli.set_connection_timeout(1);
+
+  for (const auto &to : {"//127.0.0.1/target", "//127.0.0.1:/target"}) {
+    cli.Get(std::string("/redir?to=") + encode_query_component(to));
+  }
+  EXPECT_EQ(0, target_hits);
+
+  // With the port given, the same server is followed
+  auto res = cli.Get("/redir?to=" +
+                     encode_query_component(
+                         "//127.0.0.1:" + std::to_string(port) + "/target"));
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("target", res->body);
+  EXPECT_EQ(1, target_hits);
 }
 
 TEST(RedirectTest, OtherStatusesWithLocationAreNotFollowed) {
@@ -8954,6 +9247,18 @@ TEST_F(ServerTest, CaseInsensitiveHeaderName) {
   EXPECT_EQ("Hello World!", res->body);
 }
 
+// The client frames the body it is given, so a body chunked by hand is sent
+// by swapping the framing headers as they are written.
+template <typename ClientT>
+static void send_body_as_chunked(ClientT &cli,
+                                 const char *transfer_encoding = "chunked") {
+  cli.set_header_writer([=](Stream &strm, Headers &headers) {
+    headers.erase("Content-Length");
+    headers.emplace("Transfer-Encoding", transfer_encoding);
+    return detail::write_headers(strm, headers);
+  });
+}
+
 TEST_F(ServerTest, CaseInsensitiveTransferEncoding) {
   Request req;
   req.method = "POST";
@@ -8968,10 +9273,8 @@ TEST_F(ServerTest, CaseInsensitiveTransferEncoding) {
   req.headers.emplace("Accept", "*/*");
   req.headers.emplace("User-Agent", "cpp-httplib/0.1");
   req.headers.emplace("Content-Type", "text/plain");
-  req.headers.emplace("Content-Length", "0");
-  req.headers.emplace(
-      "Transfer-Encoding",
-      "Chunked"); // Note, "Chunked" rather than typical "chunked".
+  // Note, "Chunked" rather than typical "chunked".
+  send_body_as_chunked(cli_, "Chunked");
 
   // Client does not chunk, so make a chunked body manually.
   req.body = "4\r\ndech\r\nf\r\nunked post body\r\n0\r\n\r\n";
@@ -8997,8 +9300,7 @@ static void expect_chunked_body_status(ClientT &cli, const char *body,
   host_and_port += std::to_string(PORT);
 
   req.headers.emplace("Host", host_and_port.c_str());
-  req.headers.emplace("Content-Length", "0");
-  req.headers.emplace("Transfer-Encoding", "chunked");
+  send_body_as_chunked(cli);
   req.body = body;
 
   auto res = std::make_shared<Response>();
@@ -9189,10 +9491,11 @@ TEST_F(ServerTest, GetStreamedWithRangeAndNonPartialStatus) {
   // multipart branch would have written one that is empty.
   check(403, "bytes=1-2, 4-5");
 
-  // 2xx but not 206: the ranges were validated, yet the Content-Length still
-  // covers the whole representation.
+  // 2xx but not 206: the Range header is ignored, so an unsatisfiable one does
+  // not turn the response into a 416 either.
   check(200, "bytes=3-5");
   check(200, "bytes=1-2, 4-5");
+  check(200, "bytes=100000-100200");
 }
 
 TEST_F(ServerTest, GetStreamedWithRangeError) {
@@ -9600,8 +9903,7 @@ TEST_F(ServerTest, LargeChunkedPost) {
   req.headers.emplace("Accept", "*/*");
   req.headers.emplace("User-Agent", "cpp-httplib/0.1");
   req.headers.emplace("Content-Type", "text/plain");
-  req.headers.emplace("Content-Length", "0");
-  req.headers.emplace("Transfer-Encoding", "chunked");
+  send_body_as_chunked(cli_);
 
   std::string long_string(30 * 1024u, 'a');
   std::string chunk = "7800\r\n" + long_string + "\r\n";
@@ -9925,13 +10227,19 @@ TEST_F(ServerTest, PutContentWithDeflate) {
   cli_.set_compress(false);
   Headers headers;
   headers.emplace("Content-Encoding", "deflate");
-  // PUT in deflate format:
-  auto res = cli_.Put("/put", headers,
-                      "\170\234\013\010\015\001\0\001\361\0\372", "text/plain");
+  // PUT in deflate format, including the stream ending and checksum:
+  const char body[] = "\170\234\013\010\015\001\0\001\361\0\372";
+  auto res = cli_.Put("/put", headers, body, sizeof(body) - 1, "text/plain");
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(StatusCode::OK_200, res->status);
   EXPECT_EQ("PUT", res->body);
+
+  // The C-string conversion truncates the deflate stream at its first NUL.
+  res = cli_.Put("/put", headers, body, "text/plain");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::BadRequest_400, res->status);
+  EXPECT_TRUE(res->body.empty());
 }
 
 TEST_F(ServerTest, GetStreamedChunkedWithGzip) {
@@ -10081,7 +10389,8 @@ TEST(GzipDecompressor, MultipleMembers) {
     };
     return decompressor.decompress(data.data(), split, callback) &&
            decompressor.decompress(data.data() + split, data.size() - split,
-                                   callback);
+                                   callback) &&
+           decompressor.is_finished();
   };
 
   // RFC 1952 2.2: a gzip body is a series of members, an empty one included.
@@ -10092,6 +10401,23 @@ TEST(GzipDecompressor, MultipleMembers) {
       std::string out;
       ASSERT_TRUE(decompress(body, split, out)) << "split at " << split;
       EXPECT_EQ("Hello, World!", out) << "split at " << split;
+    }
+  }
+
+  // A mismatched ID2 is padding, but ID1 alone could start another member.
+  for (const auto &suffix :
+       {std::string("\x1f\x00", 2), std::string("padding")}) {
+    std::string out;
+    EXPECT_TRUE(decompress(members + suffix, members.size() + 1, out));
+    EXPECT_EQ("Hello, World!", out);
+  }
+  const auto later = gzip("later");
+  for (size_t n = 1; n < later.size(); n++) {
+    const auto body = members + later.substr(0, n);
+    for (size_t split = 0; split <= body.size(); split++) {
+      std::string out;
+      EXPECT_FALSE(decompress(body, split, out))
+          << "length " << n << " split " << split;
     }
   }
 
@@ -14678,6 +15004,66 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
   EXPECT_FALSE(smuggled);
 }
 
+#if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
+    defined(CPPHTTPLIB_ZSTD_SUPPORT)
+TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
+  Server svr;
+  svr.Post("/", [](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  });
+
+  svr.Get("/next", [](const Request &, Response &res) {
+    res.set_content("next", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_compress(true);
+  cli.set_keep_alive(true);
+  std::string sent_body;
+  cli.set_logger(
+      [&](const Request &req, const Response &) { sent_body = req.body; });
+  for (const auto &input : {std::string(), std::string("x")}) {
+    SCOPED_TRACE(input.size());
+    auto control = cli.Post("/", input, "text/plain");
+    ASSERT_TRUE(control) << to_string(control.error());
+    EXPECT_EQ(input, control->body);
+    const auto compressed_body = sent_body;
+
+    size_t provider_calls = 0;
+    auto res = cli.Post(
+        "/", {{"Content-Length", std::to_string(input.size())}}, input.size(),
+        [&](size_t offset, size_t length, DataSink &sink) {
+          ++provider_calls;
+          return sink.write(input.data() + offset, length);
+        },
+        "text/plain");
+
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status);
+    EXPECT_EQ(input, res->body);
+    EXPECT_EQ(input.empty() ? 0u : 1u, provider_calls);
+    EXPECT_EQ(compressed_body, sent_body);
+    EXPECT_FALSE(res.get_request_header_value("Content-Encoding").empty());
+    EXPECT_GT(res.get_request_header_value_u64("Content-Length"), 0u);
+    EXPECT_EQ(sent_body.size(),
+              res.get_request_header_value_u64("Content-Length"));
+
+    auto next = cli.Get("/next");
+    ASSERT_TRUE(next) << to_string(next.error());
+    EXPECT_EQ(StatusCode::OK_200, next->status);
+    EXPECT_EQ("next", next->body);
+  }
+}
+#endif
+
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 TEST(DataSinkTest, CompressedRequestProviderThatFinishesEarlyFails) {
   // The compressed path builds the whole body before connecting, so this
@@ -14784,6 +15170,168 @@ TEST(ClientRequestFramingTest, ChunkedProviderDropsCallerContentLength) {
   EXPECT_EQ(body, received);
   EXPECT_EQ(0u, content_length_count);
   EXPECT_TRUE(has_transfer_encoding);
+}
+
+// "<Content-Length count>:<its value>:<Transfer-Encoding count>:<body>"
+static std::string framing_seen(const Request &req) {
+  return std::to_string(req.get_header_value_count("Content-Length")) + ":" +
+         req.get_header_value("Content-Length") + ":" +
+         std::to_string(req.get_header_value_count("Transfer-Encoding")) + ":" +
+         req.body;
+}
+
+TEST(ClientRequestFramingTest, FramingDescribesTheBodySent) {
+  Server svr;
+  auto handler = [](const Request &req, Response &res) {
+    res.set_content(framing_seen(req), "text/plain");
+  };
+  svr.Post("/", handler);
+  svr.Delete("/", handler);
+  svr.Put("/digest", [&](const Request &req, Response &res) {
+    if (req.has_header("Authorization")) {
+      handler(req, res);
+    } else {
+      res.status = StatusCode::Unauthorized_401;
+      res.set_header("WWW-Authenticate",
+                     R"(Digest realm="r", qop="auth", nonce="n")");
+    }
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  const std::string body = "abc";
+  const Headers short_length = {{"Content-Length", "1"}};
+  const Headers chunked = {{"Transfer-Encoding", "chunked"}};
+  auto sized = [&](size_t offset, size_t length, DataSink &sink) {
+    return sink.write(body.data() + offset, length);
+  };
+  auto unsized = [&](size_t /*offset*/, DataSink &sink) {
+    sink.write(body.data(), body.size());
+    sink.done();
+    return true;
+  };
+  auto seen = [](const Result &res) {
+    return res ? res->body : to_string(res.error());
+  };
+  auto seen_by_stream = [](ClientImpl::StreamHandle handle) {
+    stream::Result res(std::move(handle));
+    return res ? res.read_all() : to_string(res.error());
+  };
+
+  struct Case {
+    const char *name;
+    std::function<std::string(Client &)> send;
+    const char *expected;
+  };
+  std::vector<Case> cases = {
+      {"body with a short Content-Length",
+       [&](Client &cli) {
+         return seen(cli.Post("/", short_length, body, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"body with Transfer-Encoding",
+       [&](Client &cli) {
+         return seen(cli.Post("/", chunked, body, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"sized provider with a short Content-Length",
+       [&](Client &cli) {
+         return seen(
+             cli.Post("/", short_length, body.size(), sized, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"chunked provider with Transfer-Encoding",
+       [&](Client &cli) {
+         return seen(cli.Post("/", chunked, unsized, "text/plain"));
+       },
+       "0::1:abc"},
+      {"default headers",
+       [&](Client &cli) {
+         cli.set_default_headers(
+             {{"Content-Length", "1"}, {"Transfer-Encoding", "chunked"}});
+         return seen(cli.Post("/", body, "text/plain"));
+       },
+       "1:3:0:abc"},
+      {"POST without a body, with Content-Length",
+       [&](Client &cli) {
+         return seen(cli.Post("/", Headers{{"Content-Length", "0"}}));
+       },
+       "1:0:0:"},
+      {"DELETE without a body, with Content-Length",
+       [&](Client &cli) {
+         return seen(cli.Delete("/", Headers{{"Content-Length", "3"}}));
+       },
+       "1:0:0:"},
+      {"Request sent again with another body",
+       [&](Client &cli) {
+         Request req;
+         req.method = "POST";
+         req.path = "/";
+         req.body = body;
+         Response res;
+         auto error = Error::Success;
+         cli.send(req, res, error);
+         req.body = "abcdefgh";
+         return seen(cli.send(req));
+       },
+       "1:8:0:abcdefgh"},
+      {"Request with a chunked provider",
+       [&](Client &cli) {
+         Request req;
+         req.method = "POST";
+         req.path = "/";
+         req.is_chunked_content_provider_ = true;
+         req.content_provider_ = [&](size_t offset, size_t /*length*/,
+                                     DataSink &sink) {
+           if (offset == 0) {
+             sink.write(body.data(), body.size());
+           } else {
+             sink.done();
+           }
+           return true;
+         };
+         return seen(cli.send(req));
+       },
+       "0::1:abc"},
+      {"stream with a short Content-Length",
+       [&](Client &cli) {
+         return seen_by_stream(
+             cli.open_stream("POST", "/", {}, short_length, body));
+       },
+       "1:3:0:abc"},
+      {"stream without a body",
+       [&](Client &cli) {
+         return seen_by_stream(cli.open_stream("POST", "/"));
+       },
+       "1:0:0:"},
+#ifdef CPPHTTPLIB_SSL_ENABLED
+      {"Digest retry without a body",
+       [&](Client &cli) {
+         cli.set_digest_auth("hello", "world");
+         return seen(cli.Put("/digest"));
+       },
+       "1:0:0:"},
+#endif
+  };
+
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    Client cli(HOST, port);
+    EXPECT_EQ(c.expected, c.send(cli));
+  }
+
+  // Framed after the header check, so an invalid value still fails the request
+  Client cli(HOST, port);
+  auto res = cli.Post("/", Headers{{"Content-Length", "1\r\nX: y"}}, unsized,
+                      "text/plain");
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::InvalidHeaders, res.error());
 }
 
 TEST(ErrorHandlerWithContentProviderTest, ErrorHandler) {
@@ -15975,6 +16523,12 @@ TEST(ContentEncodingTest, KnownEncodingWithoutSupportIsReported) {
     res.set_header("Content-Encoding", "GZIP");
   });
 
+  // "x-gzip" is equivalent to "gzip" (RFC 9110 8.4.1.3).
+  svr.Get("/x-gzipped", [&](const Request & /*req*/, Response &res) {
+    res.set_content(gzipped, "image/jpeg");
+    res.set_header("Content-Encoding", "x-gzip");
+  });
+
   thread t = thread([&]() { svr.listen(HOST, PORT); });
   auto se = detail::scope_exit([&] {
     svr.stop();
@@ -16027,6 +16581,67 @@ TEST(ContentEncodingTest, KnownEncodingWithoutSupportIsReported) {
     EXPECT_EQ(Error::UnsupportedContentEncoding, res.error());
 #endif
   }
+
+  {
+    auto res = cli.Get("/x-gzipped");
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+    ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+    EXPECT_EQ("Hello World!", res->body);
+#else
+    ASSERT_FALSE(res);
+    EXPECT_EQ(Error::UnsupportedContentEncoding, res.error());
+#endif
+  }
+
+  {
+    auto handle = cli.open_stream("GET", "/x-gzipped");
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+    ASSERT_TRUE(handle.is_valid());
+    std::string received;
+    char buf[256];
+    ssize_t n;
+    while ((n = handle.read(buf, sizeof(buf))) > 0) {
+      received.append(buf, static_cast<size_t>(n));
+    }
+    EXPECT_EQ("Hello World!", received);
+#else
+    EXPECT_FALSE(handle.is_valid());
+    EXPECT_EQ(Error::UnsupportedContentEncoding, handle.error);
+#endif
+  }
+}
+
+// The server reads "x-gzip" on a request body as "gzip" too (RFC 9110 8.4.1.3).
+TEST(ContentEncodingTest, XGzipRequestBodyIsDecoded) {
+  const std::string gzipped(GZIPPED_HELLO_WORLD, sizeof(GZIPPED_HELLO_WORLD));
+
+  Server svr;
+
+  svr.Post("/echo", [&](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port("localhost");
+  auto t = std::thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  Client cli("localhost", port);
+
+  Headers headers = {{"Content-Encoding", "x-gzip"}};
+  auto res = cli.Post("/echo", headers, gzipped, "text/plain");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("Hello World!", res->body);
+#else
+  EXPECT_EQ(StatusCode::UnsupportedMediaType_415, res->status);
+#endif
 }
 
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
@@ -16978,6 +17593,43 @@ TEST(ClientVulnerabilityTest, ZipBombWithoutContentLength) {
 }
 #endif
 
+#ifdef CPPHTTPLIB_BROTLI_SUPPORT
+// A zero limit leaves a stream unbounded, but a body of a few bytes must not
+// inflate past the default limit in a single read
+TEST(ClientVulnerabilityTest, BrotliBombInStreamWithoutPayloadLimit) {
+  std::string bomb(1024, '\0');
+  {
+    std::string body(CPPHTTPLIB_PAYLOAD_MAX_LENGTH + 1024 * 1024, 'A');
+    auto size = bomb.size();
+    ASSERT_TRUE(BrotliEncoderCompress(
+        5, BROTLI_DEFAULT_WINDOW, BROTLI_MODE_GENERIC, body.size(),
+        reinterpret_cast<const uint8_t *>(body.data()), &size,
+        reinterpret_cast<uint8_t *>(&bomb[0])));
+    bomb.resize(size);
+  }
+
+  Server svr;
+  svr.Get("/", [&](const Request &, Response &res) {
+    res.set_header("Content-Encoding", "br");
+    res.set_content(bomb, "text/plain");
+  });
+  auto port = svr.bind_to_any_port(HOST);
+  std::thread t([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_payload_max_length(0);
+  auto result = stream::Get(cli, "/");
+  ASSERT_TRUE(result.is_valid());
+  while (result.next()) {}
+  EXPECT_EQ(Error::ExceedMaxPayloadSize, result.read_error());
+}
+#endif
+
 TEST(HostAndPortPropertiesTest, NoSSL) {
   httplib::Client cli("www.google.com", 1234);
   ASSERT_EQ("www.google.com", cli.host());
@@ -17523,6 +18175,51 @@ void ClientCertMissing(const ClientCertServerSetup &setup = nullptr) {
 }
 
 TEST(SSLClientServerTest, ClientCertMissing) { ClientCertMissing(); }
+
+// A refusal fails the request once, keeping the alert behind it. On TLS 1.3 it
+// arrives after the client's side of the handshake, at the latest while the
+// body is being sent, and fails the request as a read error.
+TEST(SSLClientServerTest, ClientCertRefusalFailsOnceWithReason) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE, CLIENT_CA_CERT_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  svr.Post("/test", [](const Request &, Response &) { FAIL(); });
+
+  auto port = svr.bind_to_any_port(HOST);
+  ASSERT_LT(0, port);
+  thread t = thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+  svr.wait_until_ready();
+
+  SSLClient cli(HOST, port);
+  cli.enable_server_certificate_verification(false);
+  auto connections = 0;
+  cli.set_socket_options([&](socket_t) { connections++; });
+
+  auto res = cli.Post(
+      "/test", 4,
+      [&](size_t, size_t, DataSink &sink) {
+        // The server has sent its alert once its handshake has failed
+        for (auto i = 0; i < 1000 && svr.ssl_last_error() == 0; i++) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        sink.write("body", 4);
+        return true;
+      },
+      "text/plain");
+
+  ASSERT_FALSE(res);
+  // A refusal is not retried as a connection the server could have closed
+  EXPECT_EQ(1, connections);
+  // wolfSSL and TLS 1.2 notice the refusal before the handshake returns
+  EXPECT_TRUE(res.error() == Error::SSLConnection || res.error() == Error::Read)
+      << to_string(res.error());
+  EXPECT_EQ(static_cast<int>(tls::ErrorCode::Fatal), res.ssl_error());
+  EXPECT_NE(0UL, res.ssl_backend_error());
+}
 
 // A server that requires client certificates must keep requiring them after
 // setup changes it, and keep accepting a client that has one
@@ -25564,6 +26261,79 @@ TEST(SSLClientTest, UnframedBodyEndsOnlyAtCloseNotify) {
     EXPECT_EQ("hello", res->body);
   });
 }
+
+// A failed session sends nothing after the alert for its failure, not even a
+// close_notify on a graceful shutdown: Mbed TLS forbids using it again
+TEST(TlsApiTest, FailedSessionSendsNoCloseNotify) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  std::string received; // What the client sends after the handshake
+  auto server_thread = std::thread([&] {
+    auto sock = listener.accept();
+    if (sock == INVALID_SOCKET) { return; }
+    auto ctx = tls::create_server_context();
+    tls::set_server_cert_file(ctx, SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE,
+                              nullptr);
+    auto session = tls::create_session(ctx, sock);
+    tls::TlsError err;
+    if (tls::accept_nonblocking(session, sock, 5, 0, &err, nullptr)) {
+      // An application data record that fails to decrypt
+      const char record[5 + 32] = {0x17, 0x03, 0x03, 0x00, 0x20};
+      detail::send_socket(sock, record, sizeof(record), 0);
+      char buf[256];
+      ssize_t n;
+      while ((n = detail::read_socket(sock, buf, sizeof(buf), 0)) > 0) {
+        received.append(buf, static_cast<size_t>(n));
+      }
+    }
+    tls::free_session(session);
+    detail::close_socket(sock);
+    tls::free_context(ctx);
+  });
+
+  auto sock = ::socket(AF_INET, SOCK_STREAM, 0);
+  auto connected =
+      sock != INVALID_SOCKET &&
+      ::connect(sock, reinterpret_cast<const sockaddr *>(&listener.addr),
+                listener.addr_len) == 0;
+  auto ctx = tls::create_client_context();
+  tls::set_verify_client(ctx, false);
+  auto session = connected ? tls::create_session(ctx, sock) : nullptr;
+  tls::TlsError err;
+  auto handshaken =
+      session && tls::connect_nonblocking(session, sock, 5, 0, &err, nullptr);
+  auto read = ssize_t(0);
+  if (handshaken) {
+    char c;
+    do {
+      detail::select_read(sock, 5, 0);
+      read = tls::read(session, &c, 1, err);
+    } while (read < 0 && err.code == tls::ErrorCode::WantRead);
+  }
+  tls::shutdown(session, true);
+  tls::free_session(session);
+  if (sock != INVALID_SOCKET) { detail::close_socket(sock); }
+  tls::free_context(ctx);
+  server_thread.join();
+
+  ASSERT_TRUE(handshaken);
+  ASSERT_EQ(-1, read);
+  ASSERT_EQ(tls::ErrorCode::Fatal, err.code);
+  // Each record starts with a 5-byte header that ends with its length
+  auto records = 0;
+  for (size_t i = 0; i + 5 <= received.size(); records++) {
+    auto len = static_cast<size_t>(static_cast<unsigned char>(received[i + 3]))
+                   << 8 |
+               static_cast<unsigned char>(received[i + 4]);
+    i += 5 + len;
+  }
+  EXPECT_LE(records, 1);
+}
 #endif
 
 TEST(ResponseHeaderLengthTest, ClientReadsLongerFieldsThanServer) {
@@ -26431,6 +27201,145 @@ TEST(ParityTest, Zstd) {
 }
 #endif
 
+#if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
+    defined(CPPHTTPLIB_ZSTD_SUPPORT)
+TEST(CompressedBodyTest, Codecs) {
+  const std::string original(4096, 'A');
+  std::vector<std::pair<std::string, std::string>> bodies;
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+  bodies.emplace_back(
+      "gzip", compress_payload_for_parity<detail::gzip_compressor>(original));
+  uLongf size = compressBound(static_cast<uLong>(original.size()));
+  std::string deflated(size, '\0');
+  ASSERT_EQ(Z_OK, compress2(reinterpret_cast<Bytef *>(&deflated[0]), &size,
+                            reinterpret_cast<const Bytef *>(original.data()),
+                            static_cast<uLong>(original.size()),
+                            Z_DEFAULT_COMPRESSION));
+  deflated.resize(size);
+  bodies.emplace_back("deflate", deflated);
+#endif
+#ifdef CPPHTTPLIB_BROTLI_SUPPORT
+  bodies.emplace_back(
+      "br", compress_payload_for_parity<detail::brotli_compressor>(original));
+#endif
+#ifdef CPPHTTPLIB_ZSTD_SUPPORT
+  bodies.emplace_back(
+      "zstd", compress_payload_for_parity<detail::zstd_compressor>(original));
+#endif
+  for (const auto &body : bodies) {
+    for (auto n : {size_t(0), size_t(1), body.second.size() / 2,
+                   body.second.size() - 4, body.second.size()}) {
+      SCOPED_TRACE(body.first + " length=" + std::to_string(n));
+      with_single_response(
+          "HTTP/1.1 200 OK\r\nContent-Encoding: " + body.first +
+              "\r\nContent-Length: " + std::to_string(n) + "\r\n\r\n" +
+              body.second.substr(0, n),
+          [&](Client &cli) {
+            auto res = cli.Get("/");
+            EXPECT_EQ(n == 0 || n == body.second.size(),
+                      static_cast<bool>(res));
+            if (res) {
+              EXPECT_EQ(n == 0 ? std::string() : original, res->body);
+            } else {
+              EXPECT_EQ(Error::Read, res.error());
+            }
+          });
+    }
+  }
+}
+#endif
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+TEST(CompressedBodyTest, HttpPaths) {
+  const std::string original(4096, 'A');
+  const auto compressed =
+      compress_payload_for_parity<detail::gzip_compressor>(original);
+  Server svr;
+  svr.Post("/", [](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  });
+  svr.Post("/reader",
+           [](const Request &, Response &res, const ContentReader &reader) {
+             std::string body;
+             if (reader([&](const char *p, size_t n) {
+                   body.append(p, n);
+                   return true;
+                 })) {
+               res.set_content(body, "text/plain");
+             }
+           });
+  auto port = svr.bind_to_any_port(HOST);
+  auto t = std::thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+  Client cli(HOST, port);
+  for (auto n : {size_t(0), size_t(1), compressed.size() / 2,
+                 compressed.size() - 4, compressed.size()}) {
+    SCOPED_TRACE(n);
+    const auto body = compressed.substr(0, n);
+    const auto complete = n == 0 || n == compressed.size();
+    const auto expected = n == 0 ? std::string() : original;
+    with_single_response(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " +
+            std::to_string(n) + "\r\n\r\n" + body,
+        [&](Client &client) {
+          auto handle = client.open_stream("GET", "/");
+          ASSERT_TRUE(handle.is_valid());
+          auto decoded = read_all(handle);
+          EXPECT_EQ(complete ? Error::Success : Error::Read,
+                    handle.get_read_error());
+          char buf[1];
+          EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
+          if (complete) { EXPECT_EQ(expected, decoded); }
+        });
+    for (const auto *path : {"/", "/reader"}) {
+      auto res =
+          cli.Post(path, {{"Content-Encoding", "gzip"}}, body, "text/plain");
+      ASSERT_TRUE(res);
+      EXPECT_EQ(complete ? StatusCode::OK_200 : StatusCode::BadRequest_400,
+                res->status);
+      if (complete) { EXPECT_EQ(expected, res->body); }
+    }
+  }
+  with_single_response(
+      "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " +
+          std::to_string(compressed.size()) + "\r\n\r\n" + compressed,
+      [&](Client &client) {
+        client.set_payload_max_length(1);
+        auto handle = client.open_stream("GET", "/");
+        ASSERT_TRUE(handle.is_valid());
+        read_all(handle);
+        EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+        char buf[1];
+        EXPECT_EQ(0, handle.read(buf, sizeof(buf)));
+        EXPECT_EQ(Error::ExceedMaxPayloadSize, handle.get_read_error());
+      });
+}
+#endif
+
+#ifdef CPPHTTPLIB_ZSTD_SUPPORT
+TEST(CompressedBodyTest, LaterZstdFrame) {
+  const std::string text = "second frame";
+  const auto frame = compress_payload_for_parity<detail::zstd_compressor>(text);
+  for (auto complete : {false, true}) {
+    auto body = frame + (complete ? frame : frame.substr(0, frame.size() - 1));
+    with_single_response(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\n\r\n" + body,
+        [&](Client &cli) {
+          auto res = stream::Get(cli, "/");
+          ASSERT_TRUE(res);
+          auto decoded = res.read_all();
+          EXPECT_EQ(complete ? Error::Success : Error::Read, res.read_error());
+          if (complete) { EXPECT_EQ(text + text, decoded); }
+        });
+  }
+}
+#endif
+
 //==============================================================================
 // New Stream API Tests
 //==============================================================================
@@ -26952,6 +27861,24 @@ TEST(ETagTest, StaticFileETagAndIfNoneMatch) {
   ASSERT_TRUE(res6);
   EXPECT_EQ(304, res6->status);
 
+  // If-None-Match uses the weak comparison (RFC 9110 Section 13.1.2), so the
+  // same opaque tag without the W/ prefix still matches
+  Headers h7 = {{"If-None-Match", etag.substr(2)}};
+  auto res7 = cli.Get("/static/etag_testfile.txt", h7);
+  ASSERT_TRUE(res7);
+  EXPECT_EQ(304, res7->status);
+
+  Headers h8 = {{"If-None-Match", "\"other\", " + etag.substr(2)}};
+  auto res8 = cli.Get("/static/etag_testfile.txt", h8);
+  ASSERT_TRUE(res8);
+  EXPECT_EQ(304, res8->status);
+
+  // A bare W/ is not the same tag
+  Headers h9 = {{"If-None-Match", "W/"}};
+  auto res9 = cli.Get("/static/etag_testfile.txt", h9);
+  ASSERT_TRUE(res9);
+  EXPECT_EQ(200, res9->status);
+
   svr.stop();
   t.join();
   std::remove(fname);
@@ -27454,6 +28381,71 @@ TEST(ETagTest, ExtremeLargeDateValues) {
   std::remove(fname);
 }
 
+TEST(ETagTest, LastModifiedIsLocaleIndependent) {
+  using namespace httplib;
+
+  const char *cur = std::setlocale(LC_TIME, nullptr);
+  struct LocaleGuard {
+    std::string saved;
+    ~LocaleGuard() { std::setlocale(LC_TIME, saved.c_str()); }
+  } guard{cur ? cur : "C"};
+
+  const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8",
+                           "fr_FR.utf8",  "ja_JP.UTF-8", "ja_JP.utf8"};
+  bool switched = false;
+  for (const auto loc : locales) {
+    if (std::setlocale(LC_TIME, loc) != nullptr) {
+      switched = true;
+      break;
+    }
+  }
+  if (!switched) {
+    GTEST_SKIP() << "no non-English LC_TIME locale available on this host";
+  }
+
+  const char *fname = "last_modified_locale.txt";
+  {
+    std::ofstream ofs(fname);
+    ofs << "last-modified-locale";
+    ASSERT_TRUE(ofs.good());
+  }
+
+  Server svr;
+  svr.set_mount_point("/static", ".");
+  auto t = std::thread([&]() { svr.listen(HOST, PORT); });
+  svr.wait_until_ready();
+
+  Client cli(HOST, PORT);
+
+  auto res = cli.Get(std::string("/static/") + fname);
+  ASSERT_TRUE(res);
+  ASSERT_EQ(200, res->status);
+
+  auto last_modified = res->get_header_value("Last-Modified");
+  ASSERT_GE(last_modified.size(), 4U);
+  for (auto c : last_modified) {
+    EXPECT_LT(static_cast<unsigned char>(c), 0x80u) << last_modified;
+  }
+  EXPECT_EQ(',', last_modified[3]) << last_modified;
+  EXPECT_EQ("GMT", last_modified.substr(last_modified.size() - 3))
+      << last_modified;
+
+  // A client that echoes the value back has to be understood again.
+  Headers if_modified_since = {{"If-Modified-Since", last_modified}};
+  auto res_ims = cli.Get(std::string("/static/") + fname, if_modified_since);
+  ASSERT_TRUE(res_ims);
+  EXPECT_EQ(304, res_ims->status);
+
+  Headers if_range = {{"Range", "bytes=0-3"}, {"If-Range", last_modified}};
+  auto res_range = cli.Get(std::string("/static/") + fname, if_range);
+  ASSERT_TRUE(res_range);
+  EXPECT_EQ(206, res_range->status);
+
+  svr.stop();
+  t.join();
+  std::remove(fname);
+}
+
 TEST(ETagTest, NegativeFileModificationTime) {
   using namespace httplib;
 
@@ -27635,6 +28627,7 @@ sse_parse(const std::vector<std::string> &chunks,
           size_t max_event_length = CPPHTTPLIB_SSE_MAX_EVENT_LENGTH) {
   SSEParseResult r;
   detail::SSEParser parser(
+      "",
       [&](const sse::SSEMessage &msg) {
         r.events.push_back(msg);
         r.trace += "event[" + msg.event + "|" + msg.data + "|" + msg.id + "]";
@@ -27686,6 +28679,17 @@ TEST(SSEParserTest, EventIdHandling) {
   ASSERT_EQ(r.events.size(), 1u);
   EXPECT_EQ(r.events[0].id, "12345");
   EXPECT_EQ(r.ids, std::vector<std::string>{"12345"});
+}
+
+TEST(SSEParserTest, EventWithoutIdInheritsLastId) {
+  auto r = sse_parse(std::vector<std::string>{
+      "id: 42\nevent: update\ndata: first\n\n", "data: second\n\n"});
+  ASSERT_EQ(r.events.size(), 2u);
+  EXPECT_EQ(r.events[0].id, "42");
+  EXPECT_EQ(r.events[1].id, "42");
+  EXPECT_EQ(r.events[1].event, "message");
+  EXPECT_EQ(r.events[1].data, "second");
+  EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
 }
 
 TEST(SSEParserTest, EmptyEventId) {
@@ -27786,16 +28790,19 @@ TEST(SSEParserTest, EmptyEventTypeIsMessage) {
 }
 
 TEST(SSEParserTest, EventWithoutDataReportsId) {
-  auto r = sse_parse("id: 42\n\n");
-  EXPECT_TRUE(r.events.empty());
+  auto r = sse_parse("id: 42\n\ndata: next\n\n");
+  ASSERT_EQ(r.events.size(), 1u);
+  EXPECT_EQ(r.events[0].id, "42");
   EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
 }
 
 TEST(SSEParserTest, EmptyEventIdClearsId) {
-  auto r = sse_parse("id: 1\ndata: first\n\nid:\ndata: second\n\n");
-  ASSERT_EQ(r.events.size(), 2u);
+  auto r = sse_parse("id: 1\ndata: first\n\nid:\ndata: second\n\n"
+                     "data: third\n\n");
+  ASSERT_EQ(r.events.size(), 3u);
   EXPECT_EQ(r.events[0].id, "1");
   EXPECT_EQ(r.events[1].id, "");
+  EXPECT_EQ(r.events[2].id, "");
   EXPECT_EQ(r.ids, (std::vector<std::string>{"1", ""}));
 }
 
@@ -28319,8 +29326,10 @@ TEST_F(SSEIntegrationTest, ReconnectIntervalConfiguration) {
 
 // Test: Max reconnect attempts
 TEST_F(SSEIntegrationTest, MaxReconnectAttempts) {
-  // Connect to non-existent port to force reconnects
-  Client client("localhost", 59998);
+  // Connect to non-existent port to force reconnects. Use a single loopback
+  // address so dual-stack localhost retries do not multiply the refusal wait
+  // time and push the duration past the reconnect-count assertion below.
+  Client client("127.0.0.1", 59998);
   sse::SSEClient sse(client, "/events");
 
   std::atomic<int> error_count{0};
@@ -28597,6 +29606,31 @@ TEST_F(SSEIntegrationTest, LastEventIdSentOnReconnect) {
   if (received_last_event_ids.size() >= 2) {
     EXPECT_EQ(received_last_event_ids[1], "event-0");
   }
+}
+
+// Test: an event without an id after a reconnect keeps the previous id
+TEST_F(SSEIntegrationTest, EventIdKeptAcrossReconnect) {
+  std::atomic<int> connection_count{0};
+  server_->Get("/id-then-no-id", [&](const Request &, Response &res) {
+    auto body = connection_count.fetch_add(1) == 0
+                    ? std::string("id: 5\ndata: first\n\n")
+                    : std::string("data: second\n\n");
+    res.set_content(body, "text/event-stream");
+  });
+
+  Client client("localhost", get_port());
+  sse::SSEClient sse(client, "/id-then-no-id");
+  sse.set_reconnect_interval(100);
+  sse.set_max_reconnect_attempts(2);
+
+  std::vector<std::string> ids;
+  sse.on_message([&](const sse::SSEMessage &msg) {
+    ids.push_back(msg.id);
+    if (ids.size() == 2) { sse.stop(); }
+  });
+  sse.start();
+
+  EXPECT_EQ(ids, (std::vector<std::string>{"5", "5"}));
 }
 
 // Test: set_headers updates headers used on reconnect
@@ -35387,6 +36421,49 @@ TEST(KeepAliveParkingTest, FailedTlsHandshakeClosesTheConnection) {
     ASSERT_TRUE(send_get(plain));
     EXPECT_TRUE(sees_eof(plain, in_ms(1000)));
     EXPECT_NE(0, svr.ssl_last_error());
+  }
+}
+
+// A failed handshake leaves what the client sent unread, and the server drains
+// it rather than answering with an RST, which on Windows would discard the
+// alert it has just sent
+TEST(SSLServerTest, FailedHandshakeClosesWithoutReset) {
+  using namespace parking_test;
+  for (auto parking : {false, true}) {
+    SCOPED_TRACE(parking);
+    SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
+    ASSERT_TRUE(svr.is_valid());
+    serve_ok(svr, threads(1));
+    svr.set_keep_alive_parking(parking);
+    RunningServer running(svr);
+    Sockets socks;
+
+    // Not TLS, so the handshake fails on the first bytes
+    auto plain = socks.connect(running.port);
+    ASSERT_NE(INVALID_SOCKET, plain);
+    const std::string req(65536, 'x');
+    size_t sent = 0;
+    while (sent < req.size()) {
+      auto n =
+          detail::send_socket(plain, req.data() + sent, req.size() - sent, 0);
+      ASSERT_GT(n, 0);
+      sent += static_cast<size_t>(n);
+    }
+    // Lets the drain end as soon as it has read everything
+#ifdef _WIN32
+    ::shutdown(plain, SD_SEND);
+#else
+    ::shutdown(plain, SHUT_WR);
+#endif
+
+    // Read past any alert: a FIN reads as 0, an RST as -1
+    auto deadline = in_ms(1000);
+    auto n = ssize_t(1);
+    char buf[1024];
+    while (n > 0 && readable_by(plain, deadline)) {
+      n = detail::read_socket(plain, buf, sizeof(buf), 0);
+    }
+    EXPECT_EQ(0, n);
   }
 }
 

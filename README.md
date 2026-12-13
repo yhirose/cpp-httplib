@@ -913,6 +913,12 @@ svr.Get("/content", [&](const Request &req, Response &res) {
 });
 ```
 
+### Range requests
+
+The server answers `Range` requests by itself for `set_content()`, `set_file_content()` and `set_content_provider()` with a content length: one range gets `206 Partial Content` with `Content-Range`, several get a `multipart/byteranges` body (ranges that overlap or touch are merged first), and ranges that all fall outside the content get `416 Range Not Satisfiable`.
+
+This happens only while the handler leaves `res.status` unset (or sets it to `206`). A handler that sets `res.status = 200` sends the whole content, and so does a content provider without a content length or a chunked one.
+
 ### 'Expect: 100-continue' handler
 
 By default, the server accepts an `Expect: 100-continue` header and sends a `100 Continue` response when it starts reading the request body. If the request is answered without reading the body, `100 Continue` is not sent and the connection is closed after the response.
@@ -1215,7 +1221,7 @@ cli.set_default_headers({
 auto res = cli.Get("/hi");
 ```
 
-A `Content-Length` among these headers is sent in place of the one the library would send, so it has to match the body as written. One passed with the request is dropped when the library compresses the body or sends it chunked. A `Transfer-Encoding` is sent in addition to the library's own framing, so leave it out. Leave both out when passing on the headers of another message, as a proxy does.
+The library sets `Content-Length` and `Transfer-Encoding` from the body it sends, and does not send either one given among these headers. Neither has to be removed when passing on the headers of another message, as a proxy does. A request without a body that carries a `Content-Length` is sent with `Content-Length: 0`.
 
 ### POST
 
@@ -1321,6 +1327,8 @@ cli.set_max_timeout(std::chrono::seconds(5));
 ```
 
 `set_max_timeout()` is similar to curl's `--max-time` option, but the deadline only shortens the waits for reading the response. Connecting and writing are bounded by the connection and write timeouts.
+
+When the host has several addresses, the client starts the next one as soon as an attempt fails, or after 250 milliseconds without an answer (`CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND`), and uses the first that connects. The connection timeout covers all of the attempts together.
 
 ### Set maximum payload length for reading a response body
 

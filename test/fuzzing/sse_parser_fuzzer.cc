@@ -12,6 +12,7 @@ std::string parse_in_chunks(const std::string &stream, size_t chunk,
                             size_t max_event_length) {
   std::string trace;
   httplib::detail::SSEParser parser(
+      "",
       [&](const httplib::sse::SSEMessage &msg) {
         trace += "event[" + msg.event + "|" + msg.data + "|" + msg.id + "]";
       },

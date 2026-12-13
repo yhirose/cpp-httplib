@@ -48,3 +48,17 @@ svr.Get("/export.csv", [](const httplib::Request &req, httplib::Response &res) {
 This is the classic pattern for CSV exports.
 
 > **Note:** Some browsers will trigger a download based on Content-Type alone, even without `Content-Disposition`. Conversely, setting `inline` tries to render the content in the browser when possible.
+
+## Resumable downloads (Range)
+
+When a client resumes a large download or seeks in a video, it sends a `Range` header. cpp-httplib handles it for you, so your handler doesn't need to do anything special.
+
+```sh
+curl -r 0-99 http://localhost:8080/download/report
+```
+
+With `set_file_content()`, `set_content()` or `set_content_provider()` with a content length, the server returns just the requested range as `206 Partial Content`. Several ranges come back together as `multipart/byteranges`. If every range falls outside the content, the answer is `416 Range Not Satisfiable`.
+
+The one thing to watch is `res.status`. The server cuts out a range only when the status is unset or `206`. If your handler writes `res.status = 200;`, the `Range` header is ignored and the whole content goes out every time.
+
+> **Note:** `set_content_provider()` without a content length and `set_chunked_content_provider()` don't know the total length, so they can't answer a `Range` request. They send the whole content too.
