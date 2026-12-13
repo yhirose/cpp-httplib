@@ -26,6 +26,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -3144,6 +3145,74 @@ TEST(GetAddrInfoAsyncCancelTest, ClientGetMultiThread) {
 }
 
 #endif // __linux__ && __GLIBC__ && CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
+
+#if defined(CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO) && !defined(__APPLE__)
+
+// Forward declarations for split builds, as above. macOS is left out: its
+// CFHost lookup builds the list itself, so the list need not match the one
+// from getaddrinfo() field for field.
+namespace httplib {
+namespace detail {
+int getaddrinfo_with_timeout(const char *node, const char *service,
+                             const struct addrinfo *hints,
+                             struct addrinfo **res, time_t timeout_sec);
+void freeaddrinfo_with_timeout(struct addrinfo *res);
+} // namespace detail
+} // namespace httplib
+
+// Regression test for #2720
+TEST(GetAddrInfoWithTimeoutTest, ReturnsSameListAsGetAddrInfo) {
+  auto collect_endpoints = [](const struct addrinfo *list) {
+    std::vector<std::tuple<int, int, std::string, std::string>> out;
+    for (auto p = list; p; p = p->ai_next) {
+      char host_buf[NI_MAXHOST] = {};
+      char serv_buf[NI_MAXSERV] = {};
+      int rc = getnameinfo(p->ai_addr, static_cast<socklen_t>(p->ai_addrlen),
+                           host_buf, sizeof(host_buf), serv_buf,
+                           sizeof(serv_buf), NI_NUMERICHOST | NI_NUMERICSERV);
+      EXPECT_EQ(0, rc);
+      out.emplace_back(p->ai_family, p->ai_socktype, std::string(host_buf),
+                       std::string(serv_buf));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+
+  auto expect_same_list = [&](const char *node, const char *service,
+                              int flags) {
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = flags;
+
+    struct addrinfo *expected = nullptr;
+    ASSERT_EQ(0, getaddrinfo(node, service, &hints, &expected));
+    auto se = detail::scope_exit([&] { freeaddrinfo(expected); });
+    auto expected_addrs = collect_endpoints(expected);
+
+    for (time_t timeout_sec : {0, 2}) {
+      struct addrinfo *actual = nullptr;
+      ASSERT_EQ(0, detail::getaddrinfo_with_timeout(node, service, &hints,
+                                                    &actual, timeout_sec));
+      auto se2 = detail::scope_exit(
+          [&] { detail::freeaddrinfo_with_timeout(actual); });
+
+      auto actual_addrs = collect_endpoints(actual);
+      EXPECT_EQ(expected_addrs, actual_addrs)
+          << "address list mismatch with timeout_sec=" << timeout_sec;
+    }
+  };
+
+  expect_same_list("localhost", "80", 0);
+#ifdef _WIN32
+  // A null node is the wildcard address with AI_PASSIVE. Passed to
+  // GetAddrInfoExW() as an empty name, it came back as every local address.
+  expect_same_list(nullptr, "80", AI_PASSIVE);
+#endif
+}
+
+#endif // CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO && !__APPLE__
 
 TEST(ConnectionErrorTest, InvalidHost) {
   auto host = "-abcde.com";
@@ -29032,8 +29101,10 @@ TEST_F(SSEIntegrationTest, ReconnectIntervalConfiguration) {
 
 // Test: Max reconnect attempts
 TEST_F(SSEIntegrationTest, MaxReconnectAttempts) {
-  // Connect to non-existent port to force reconnects
-  Client client("localhost", 59998);
+  // Connect to non-existent port to force reconnects. Use a single loopback
+  // address so dual-stack localhost retries do not multiply the refusal wait
+  // time and push the duration past the reconnect-count assertion below.
+  Client client("127.0.0.1", 59998);
   sse::SSEClient sse(client, "/events");
 
   std::atomic<int> error_count{0};
