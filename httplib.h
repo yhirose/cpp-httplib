@@ -7512,11 +7512,8 @@ unescape_abstract_namespace_unix_domain(const std::string &s) {
 }
 
 #if defined(CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO) && defined(_WIN32)
-// GetAddrInfoExW() returns ADDRINFOEXW nodes, which have ai_blob, ai_bloblen
-// and ai_provider before ai_next, so they cannot be read as addrinfo (#2719).
-// getaddrinfo_with_timeout() copies every list it returns into these nodes
-// instead. Winsock frees its lists with its own allocator, so these must never
-// reach ::freeaddrinfo().
+// Nodes of the lists getaddrinfo_with_timeout() returns. Free them with
+// freeaddrinfo_with_timeout(), never ::freeaddrinfo().
 struct addrinfo_node {
   struct addrinfo ai;
   struct sockaddr_storage addr;
@@ -7618,13 +7615,10 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
       &overlapped, nullptr, &cancel_handle);
 
   if (ret == WSA_IO_PENDING) {
-    const auto max_timeout_sec =
-        static_cast<unsigned long long>(INFINITE - 1) / 1000ULL;
-    auto timeout_ms =
-        static_cast<unsigned long long>(timeout_sec) > max_timeout_sec
-            ? (INFINITE - 1)
-            : static_cast<DWORD>(static_cast<unsigned long long>(timeout_sec) *
-                                 1000ULL);
+    const auto max_timeout_sec = static_cast<time_t>((INFINITE - 1) / 1000);
+    auto timeout_ms = timeout_sec > max_timeout_sec
+                          ? INFINITE - 1
+                          : static_cast<DWORD>(timeout_sec) * 1000;
     auto wait_result = ::WaitForSingleObject(event, timeout_ms);
     if (wait_result == WAIT_OBJECT_0) {
       ret = ::GetAddrInfoExOverlappedResult(&overlapped);

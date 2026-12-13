@@ -3160,12 +3160,7 @@ void freeaddrinfo_with_timeout(struct addrinfo *res);
 } // namespace detail
 } // namespace httplib
 
-// Regression test for https://github.com/yhirose/cpp-httplib/issues/2719.
-//
-// On Windows, getaddrinfo_with_timeout() cast the ADDRINFOEXW list from
-// GetAddrInfoExW() to addrinfo, whose ai_next then read ai_blob (null). Only
-// the first address came back, so a client could not fall back to the next
-// one, e.g. from ::1 to 127.0.0.1 for "localhost".
+// Regression test for #2720
 TEST(GetAddrInfoWithTimeoutTest, ReturnsSameListAsGetAddrInfo) {
   auto collect_endpoints = [](const struct addrinfo *list) {
     std::vector<std::tuple<int, int, std::string, std::string>> out;
