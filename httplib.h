@@ -55,6 +55,10 @@
 #define CPPHTTPLIB_CONNECTION_TIMEOUT_USECOND 0
 #endif
 
+#ifndef CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND
+#define CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND 250
+#endif
+
 #ifndef CPPHTTPLIB_SERVER_READ_TIMEOUT_SECOND
 #define CPPHTTPLIB_SERVER_READ_TIMEOUT_SECOND 5
 #endif
@@ -7223,40 +7227,49 @@ inline std::chrono::steady_clock::time_point deadline_after(time_t sec,
   return now + std::chrono::seconds(sec) + std::chrono::microseconds(usec);
 }
 
-// Waits only for the time left until deadline, so that all the waits of one
-// TLS handshake come out of a single timeout. With interrupted, it waits in
-// slices and gives up once interrupted() returns true, as a local shutdown()
-// would not wake the wait on Windows.
+// poll() on fds, but waits only for the time left until deadline, so that all
+// the waits of one TLS handshake or one connect come out of a single timeout.
+// With interrupted, it waits in slices and gives up once interrupted() returns
+// true, as a local shutdown() would not wake the wait on Windows.
+inline ssize_t poll_until(struct pollfd *fds, nfds_t nfds,
+                          std::chrono::steady_clock::time_point deadline,
+                          const std::function<bool()> &interrupted = nullptr) {
+  assert(nfds > 0); // WSAPoll() fails on an empty set
+  const auto never = (std::chrono::steady_clock::time_point::max)();
+  const auto slice_msec = 100;
+  while (!(interrupted && interrupted())) {
+    auto timeout = -1;
+    auto last = true;
+    if (deadline != never) {
+      auto left_usec = std::chrono::duration_cast<std::chrono::microseconds>(
+                           deadline - std::chrono::steady_clock::now())
+                           .count();
+      // poll() takes whole milliseconds, so round up to keep the wait from
+      // ending before the deadline
+      auto left_msec =
+          (std::max)((left_usec + 999) / 1000, decltype(left_usec){0});
+      last = left_msec <= INT_MAX;
+      timeout = last ? static_cast<int>(left_msec) : INT_MAX;
+    }
+    if (interrupted && (timeout < 0 || timeout > slice_msec)) {
+      timeout = slice_msec;
+      last = false;
+    }
+    auto ret = handle_EINTR([&]() { return poll_wrapper(fds, nfds, timeout); });
+    if (ret != 0 || last) { return ret; }
+  }
+  return 0;
+}
+
 inline ssize_t
 select_until(socket_t sock, short events,
              std::chrono::steady_clock::time_point deadline,
              const std::function<bool()> &interrupted = nullptr) {
-  if (!interrupted) {
-    if (deadline == (std::chrono::steady_clock::time_point::max)()) {
-      return select_impl(sock, events, -1, 0);
-    }
-    auto left = std::chrono::duration_cast<std::chrono::microseconds>(
-                    deadline - std::chrono::steady_clock::now())
-                    .count();
-    if (left <= 0) { return 0; }
-    return select_impl(sock, events, static_cast<time_t>(left / 1000000),
-                       static_cast<time_t>(left % 1000000));
-  }
-
-  const auto slice = std::chrono::microseconds(100000);
-  while (!interrupted()) {
-    auto left = std::chrono::duration_cast<std::chrono::microseconds>(
-        deadline - std::chrono::steady_clock::now());
-    auto last = left < slice;
-    // poll() takes whole milliseconds, so round the last wait up to keep it
-    // from ending before the deadline.
-    auto wait_usec = last ? (std::max)((left.count() + 999) / 1000 * 1000,
-                                       static_cast<decltype(left.count())>(0))
-                          : slice.count();
-    auto ret = select_impl(sock, events, 0, static_cast<time_t>(wait_usec));
-    if (ret != 0 || last) { return ret; }
-  }
-  return 0;
+  struct pollfd pfd;
+  pfd.fd = sock;
+  pfd.events = events;
+  pfd.revents = 0;
+  return poll_until(&pfd, 1, deadline, interrupted);
 }
 
 // select_impl(), but waits in slices and gives up once interrupted() returns
@@ -7272,27 +7285,6 @@ inline ssize_t
 select_read_interruptible(socket_t sock, time_t sec, time_t usec,
                           const std::function<bool()> &interrupted) {
   return select_interruptible(sock, POLLIN, sec, usec, interrupted);
-}
-
-// Waits for a connect in progress, which ends as Error::Canceled once
-// interrupted() returns true
-inline Error
-wait_until_socket_is_ready(socket_t sock, time_t sec, time_t usec,
-                           const std::function<bool()> &interrupted = nullptr) {
-  auto ret =
-      select_interruptible(sock, POLLIN | POLLOUT, sec, usec, interrupted);
-  if (ret == 0) {
-    return interrupted && interrupted() ? Error::Canceled
-                                        : Error::ConnectionTimeout;
-  }
-  if (ret < 0) { return Error::Connection; }
-
-  // A failed connect reports its error here, whatever events poll() returned
-  auto error = 0;
-  socklen_t len = sizeof(error);
-  auto res = getsockopt(sock, SOL_SOCKET, SO_ERROR,
-                        reinterpret_cast<char *>(&error), &len);
-  return res >= 0 && !error ? Error::Success : Error::Connection;
 }
 
 inline bool is_socket_alive(socket_t sock) {
@@ -7912,11 +7904,92 @@ inline int getaddrinfo_with_timeout(const char *node, const char *service,
 #endif
 }
 
-template <typename BindOrConnect>
-socket_t create_socket(const std::string &host, const std::string &ip, int port,
-                       int address_family, int socket_flags, bool tcp_nodelay,
-                       bool ipv6_v6only, SocketOptions socket_options,
-                       BindOrConnect bind_or_connect, time_t timeout_sec = 0) {
+// A socket for ai, with the options every bind or connect wants first
+inline socket_t create_socket_for(const struct addrinfo &ai, bool tcp_nodelay,
+                                  bool ipv6_v6only,
+                                  const SocketOptions &socket_options) {
+#if !defined(_WIN32) || defined(CPPHTTPLIB_HAVE_AFUNIX_H)
+  if (ai.ai_family == AF_UNIX) {
+#ifdef SOCK_CLOEXEC
+    auto sock =
+        socket(ai.ai_family, ai.ai_socktype | SOCK_CLOEXEC, ai.ai_protocol);
+#else
+    auto sock = socket(ai.ai_family, ai.ai_socktype, ai.ai_protocol);
+#endif
+    if (sock == INVALID_SOCKET) { return INVALID_SOCKET; }
+
+#ifndef SOCK_CLOEXEC
+#ifndef _WIN32
+    fcntl(sock, F_SETFD, FD_CLOEXEC);
+#endif
+#endif
+
+    if (socket_options) { socket_options(sock); }
+
+#ifdef _WIN32
+    // Setting SO_REUSEADDR seems not to work well with AF_UNIX on windows, so
+    // remove the option.
+    set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 0);
+#endif
+    return sock;
+  }
+#endif
+
+#ifdef _WIN32
+  auto sock = WSASocketW(ai.ai_family, ai.ai_socktype, ai.ai_protocol, nullptr,
+                         0, WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED);
+  /**
+   * Since the WSA_FLAG_NO_HANDLE_INHERIT is only supported on Windows 7 SP1
+   * and above the socket creation fails on older Windows Systems.
+   *
+   * Let's try to create a socket the old way in this case.
+   *
+   * Reference:
+   * https://docs.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketa
+   *
+   * WSA_FLAG_NO_HANDLE_INHERIT:
+   * This flag is supported on Windows 7 with SP1, Windows Server 2008 R2 with
+   * SP1, and later
+   *
+   */
+  if (sock == INVALID_SOCKET) {
+    sock = socket(ai.ai_family, ai.ai_socktype, ai.ai_protocol);
+  }
+#else
+
+#ifdef SOCK_CLOEXEC
+  auto sock =
+      socket(ai.ai_family, ai.ai_socktype | SOCK_CLOEXEC, ai.ai_protocol);
+#else
+  auto sock = socket(ai.ai_family, ai.ai_socktype, ai.ai_protocol);
+#endif
+
+#endif
+  if (sock == INVALID_SOCKET) { return INVALID_SOCKET; }
+
+#if !defined _WIN32 && !defined SOCK_CLOEXEC
+  if (fcntl(sock, F_SETFD, FD_CLOEXEC) == -1) {
+    close_socket(sock);
+    return INVALID_SOCKET;
+  }
+#endif
+
+  if (tcp_nodelay) { set_socket_opt(sock, IPPROTO_TCP, TCP_NODELAY, 1); }
+
+  if (ai.ai_family == AF_INET6) {
+    set_socket_opt(sock, IPPROTO_IPV6, IPV6_V6ONLY, ipv6_v6only ? 1 : 0);
+  }
+
+  if (socket_options) { socket_options(sock); }
+
+  return sock;
+}
+
+// Resolves host (or ip) and hands the addresses to open()
+template <typename Open>
+socket_t open_socket(const std::string &host, const std::string &ip, int port,
+                     int address_family, int socket_flags, Open open,
+                     time_t timeout_sec = 0) {
   // Get address info
   const char *node = nullptr;
   struct addrinfo hints;
@@ -7942,45 +8015,17 @@ socket_t create_socket(const std::string &host, const std::string &ip, int port,
     const auto addrlen = host.length();
     if (addrlen > sizeof(sockaddr_un::sun_path)) { return INVALID_SOCKET; }
 
-#ifdef SOCK_CLOEXEC
-    auto sock = socket(hints.ai_family, hints.ai_socktype | SOCK_CLOEXEC,
-                       hints.ai_protocol);
-#else
-    auto sock = socket(hints.ai_family, hints.ai_socktype, hints.ai_protocol);
-#endif
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
 
-    if (sock != INVALID_SOCKET) {
-      sockaddr_un addr{};
-      addr.sun_family = AF_UNIX;
+    auto unescaped_host = unescape_abstract_namespace_unix_domain(host);
+    std::copy(unescaped_host.begin(), unescaped_host.end(), addr.sun_path);
 
-      auto unescaped_host = unescape_abstract_namespace_unix_domain(host);
-      std::copy(unescaped_host.begin(), unescaped_host.end(), addr.sun_path);
+    hints.ai_addr = reinterpret_cast<sockaddr *>(&addr);
+    hints.ai_addrlen =
+        static_cast<socklen_t>(sizeof(addr) - sizeof(addr.sun_path) + addrlen);
 
-      hints.ai_addr = reinterpret_cast<sockaddr *>(&addr);
-      hints.ai_addrlen = static_cast<socklen_t>(
-          sizeof(addr) - sizeof(addr.sun_path) + addrlen);
-
-#ifndef SOCK_CLOEXEC
-#ifndef _WIN32
-      fcntl(sock, F_SETFD, FD_CLOEXEC);
-#endif
-#endif
-
-      if (socket_options) { socket_options(sock); }
-
-#ifdef _WIN32
-      // Setting SO_REUSEADDR seems not to work well with AF_UNIX on windows, so
-      // remove the option.
-      set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 0);
-#endif
-
-      bool dummy;
-      if (!bind_or_connect(sock, hints, dummy)) {
-        close_socket(sock);
-        sock = INVALID_SOCKET;
-      }
-    }
-    return sock;
+    return open(&hints);
   }
 #endif
 
@@ -7995,66 +8040,26 @@ socket_t create_socket(const std::string &host, const std::string &ip, int port,
   }
   auto se = detail::scope_exit([&] { freeaddrinfo_with_timeout(result); });
 
-  for (auto rp = result; rp; rp = rp->ai_next) {
-    // Create a socket
-#ifdef _WIN32
-    auto sock =
-        WSASocketW(rp->ai_family, rp->ai_socktype, rp->ai_protocol, nullptr, 0,
-                   WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED);
-    /**
-     * Since the WSA_FLAG_NO_HANDLE_INHERIT is only supported on Windows 7 SP1
-     * and above the socket creation fails on older Windows Systems.
-     *
-     * Let's try to create a socket the old way in this case.
-     *
-     * Reference:
-     * https://docs.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketa
-     *
-     * WSA_FLAG_NO_HANDLE_INHERIT:
-     * This flag is supported on Windows 7 with SP1, Windows Server 2008 R2 with
-     * SP1, and later
-     *
-     */
-    if (sock == INVALID_SOCKET) {
-      sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-    }
-#else
+  return open(result);
+}
 
-#ifdef SOCK_CLOEXEC
-    auto sock =
-        socket(rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
-#else
-    auto sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-#endif
-
-#endif
-    if (sock == INVALID_SOCKET) { continue; }
-
-#if !defined _WIN32 && !defined SOCK_CLOEXEC
-    if (fcntl(sock, F_SETFD, FD_CLOEXEC) == -1) {
-      close_socket(sock);
-      continue;
-    }
-#endif
-
-    if (tcp_nodelay) { set_socket_opt(sock, IPPROTO_TCP, TCP_NODELAY, 1); }
-
-    if (rp->ai_family == AF_INET6) {
-      set_socket_opt(sock, IPPROTO_IPV6, IPV6_V6ONLY, ipv6_v6only ? 1 : 0);
-    }
-
-    if (socket_options) { socket_options(sock); }
-
-    // bind or connect
-    auto quit = false;
-    if (bind_or_connect(sock, *rp, quit)) { return sock; }
-
-    close_socket(sock);
-
-    if (quit) { break; }
-  }
-
-  return INVALID_SOCKET;
+// The first address that bind_or_connect() succeeds on
+template <typename BindOrConnect>
+socket_t create_socket(const std::string &host, const std::string &ip, int port,
+                       int address_family, int socket_flags, bool tcp_nodelay,
+                       bool ipv6_v6only, SocketOptions socket_options,
+                       BindOrConnect bind_or_connect) {
+  return open_socket(host, ip, port, address_family, socket_flags,
+                     [&](const struct addrinfo *list) -> socket_t {
+                       for (auto rp = list; rp; rp = rp->ai_next) {
+                         auto sock = create_socket_for(
+                             *rp, tcp_nodelay, ipv6_v6only, socket_options);
+                         if (sock == INVALID_SOCKET) { continue; }
+                         if (bind_or_connect(sock, *rp)) { return sock; }
+                         close_socket(sock);
+                       }
+                       return INVALID_SOCKET;
+                     });
 }
 
 inline void set_nonblocking(socket_t sock, bool nonblocking) {
@@ -8130,7 +8135,7 @@ inline bool create_socket_pair(socket_t sv[2]) {
 #ifdef _WIN32
   auto listener = create_socket(
       std::string(), "127.0.0.1", 0, AF_INET, 0, false, false, nullptr,
-      [](socket_t sock, struct addrinfo &ai, bool &) {
+      [](socket_t sock, const struct addrinfo &ai) {
         return ::bind(sock, ai.ai_addr, static_cast<int>(ai.ai_addrlen)) == 0 &&
                ::listen(sock, 1) == 0;
       });
@@ -8144,7 +8149,7 @@ inline bool create_socket_pair(socket_t sv[2]) {
       0) {
     a = create_socket(std::string(), "127.0.0.1", ntohs(addr.sin_port), AF_INET,
                       0, true, false, nullptr,
-                      [](socket_t sock, struct addrinfo &ai, bool &) {
+                      [](socket_t sock, const struct addrinfo &ai) {
                         return ::connect(sock, ai.ai_addr,
                                          static_cast<int>(ai.ai_addrlen)) == 0;
                       });
@@ -8507,6 +8512,132 @@ inline std::string if2ip(int address_family, const std::string &ifn) {
 }
 #endif
 
+// The addresses of list with their families interleaved, starting with the
+// first one's (RFC 8305 section 4)
+inline std::vector<const struct addrinfo *>
+interleave_address_families(const struct addrinfo *list) {
+  std::vector<const struct addrinfo *> first;
+  std::vector<const struct addrinfo *> other;
+  for (auto rp = list; rp; rp = rp->ai_next) {
+    (rp->ai_family == list->ai_family ? first : other).push_back(rp);
+  }
+
+  std::vector<const struct addrinfo *> addrs;
+  for (size_t i = 0; i < first.size() || i < other.size(); i++) {
+    if (i < first.size()) { addrs.push_back(first[i]); }
+    if (i < other.size()) { addrs.push_back(other[i]); }
+  }
+  return addrs;
+}
+
+// Connects to one of addrs as RFC 8305 does: an address starts once an attempt
+// fails or the latest one has been connecting for the attempt delay, the first
+// to connect wins, and one timeout bounds them all. Returns a non-blocking
+// socket.
+inline socket_t
+connect_to_any(const std::vector<const struct addrinfo *> &addrs,
+               bool tcp_nodelay, bool ipv6_v6only,
+               const SocketOptions &socket_options, const std::string &bind_ip,
+               time_t timeout_sec, time_t timeout_usec,
+               const std::function<bool()> &interrupted, Error &error) {
+  using clock = std::chrono::steady_clock;
+  const auto delay =
+      std::chrono::milliseconds(CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND);
+  const auto deadline = deadline_after(timeout_sec, timeout_usec);
+
+  auto next = size_t{0};
+  auto next_start = clock::now();
+  std::vector<struct pollfd> pending;
+  auto se = detail::scope_exit([&] {
+    for (const auto &pfd : pending) {
+      close_socket(pfd.fd);
+    }
+  });
+
+  // The socket if it connects at once; otherwise it fails or joins pending
+  auto start = [&](const struct addrinfo &ai) -> socket_t {
+    auto sock = create_socket_for(ai, tcp_nodelay, ipv6_v6only, socket_options);
+    if (sock == INVALID_SOCKET) { return INVALID_SOCKET; }
+
+    if (!bind_ip.empty() && !bind_ip_address(sock, bind_ip)) {
+      error = Error::BindIPAddress;
+      close_socket(sock);
+      return INVALID_SOCKET;
+    }
+
+    set_nonblocking(sock, true);
+    if (::connect(sock, ai.ai_addr, static_cast<socklen_t>(ai.ai_addrlen)) ==
+        0) {
+      return sock;
+    }
+    if (is_connection_error()) {
+      error = Error::Connection;
+      close_socket(sock);
+      return INVALID_SOCKET;
+    }
+
+    struct pollfd pfd;
+    pfd.fd = sock;
+    pfd.events = POLLIN | POLLOUT;
+    pfd.revents = 0;
+    pending.push_back(pfd);
+    next_start = clock::now() + delay;
+    return INVALID_SOCKET;
+  };
+
+  for (;;) {
+    if (next < addrs.size() &&
+        (pending.empty() || clock::now() >= next_start)) {
+      auto sock = start(*addrs[next++]);
+      if (sock != INVALID_SOCKET) { return sock; }
+      continue;
+    }
+    if (pending.empty()) { return INVALID_SOCKET; }
+
+    auto wake =
+        next < addrs.size() ? (std::min)(next_start, deadline) : deadline;
+    auto ret = poll_until(pending.data(), static_cast<nfds_t>(pending.size()),
+                          wake, interrupted);
+    if (ret < 0) {
+      error = Error::Connection;
+      return INVALID_SOCKET;
+    }
+    if (ret == 0) {
+      if (interrupted && interrupted()) {
+        error = Error::Canceled;
+        return INVALID_SOCKET;
+      }
+      if (clock::now() >= deadline) {
+        error = Error::ConnectionTimeout;
+        return INVALID_SOCKET;
+      }
+      continue;
+    }
+
+    for (auto it = pending.begin(); it != pending.end();) {
+      if (!it->revents) {
+        ++it;
+        continue;
+      }
+      auto sock = it->fd;
+      it = pending.erase(it);
+
+      // A failed connect reports its error here, whatever events poll()
+      // returned
+      auto err = 0;
+      socklen_t len = sizeof(err);
+      if (getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err),
+                     &len) >= 0 &&
+          !err) {
+        return sock;
+      }
+      close_socket(sock);
+      error = Error::Connection;
+      next_start = clock::now();
+    }
+  }
+}
+
 inline socket_t
 create_client_socket(const std::string &host, const std::string &ip, int port,
                      int address_family, bool tcp_nodelay, bool ipv6_v6only,
@@ -8516,59 +8647,35 @@ create_client_socket(const std::string &host, const std::string &ip, int port,
                      time_t read_timeout_usec, time_t write_timeout_sec,
                      time_t write_timeout_usec, const std::string &intf,
                      Error &error, const std::function<bool()> &interrupted) {
-  auto sock = create_socket(
-      host, ip, port, address_family, 0, tcp_nodelay, ipv6_v6only,
-      std::move(socket_options),
-      [&](socket_t sock2, struct addrinfo &ai, bool &quit) -> bool {
-        if (!intf.empty()) {
+  std::string bind_ip;
+  if (!intf.empty()) {
 #ifdef USE_IF2IP
-          auto ip_from_if = if2ip(address_family, intf);
-          if (ip_from_if.empty()) { ip_from_if = intf; }
-          if (!bind_ip_address(sock2, ip_from_if)) {
-            error = Error::BindIPAddress;
-            return false;
-          }
+    bind_ip = if2ip(address_family, intf);
+    if (bind_ip.empty()) { bind_ip = intf; }
 #endif
-        }
+  }
 
-        set_nonblocking(sock2, true);
-
-        auto ret =
-            ::connect(sock2, ai.ai_addr, static_cast<socklen_t>(ai.ai_addrlen));
-
-        if (ret < 0) {
-          if (is_connection_error()) {
-            error = Error::Connection;
-            return false;
-          }
-          error =
-              wait_until_socket_is_ready(sock2, connection_timeout_sec,
-                                         connection_timeout_usec, interrupted);
-          if (error != Error::Success) {
-            if (error == Error::ConnectionTimeout || error == Error::Canceled) {
-              quit = true;
-            }
-            return false;
-          }
-        }
-
-        set_nonblocking(sock2, false);
-        set_socket_opt_time(sock2, SOL_SOCKET, SO_RCVTIMEO, read_timeout_sec,
-                            read_timeout_usec);
-        set_socket_opt_time(sock2, SOL_SOCKET, SO_SNDTIMEO, write_timeout_sec,
-                            write_timeout_usec);
-
-        error = Error::Success;
-        return true;
+  auto sock = open_socket(
+      host, ip, port, address_family, 0,
+      [&](const struct addrinfo *list) {
+        return connect_to_any(interleave_address_families(list), tcp_nodelay,
+                              ipv6_v6only, socket_options, bind_ip,
+                              connection_timeout_sec, connection_timeout_usec,
+                              interrupted, error);
       },
       connection_timeout_sec); // Pass DNS timeout
 
-  if (sock != INVALID_SOCKET) {
-    error = Error::Success;
-  } else {
+  if (sock == INVALID_SOCKET) {
     if (error == Error::Success) { error = Error::Connection; }
+    return INVALID_SOCKET;
   }
 
+  set_nonblocking(sock, false);
+  set_socket_opt_time(sock, SOL_SOCKET, SO_RCVTIMEO, read_timeout_sec,
+                      read_timeout_usec);
+  set_socket_opt_time(sock, SOL_SOCKET, SO_SNDTIMEO, write_timeout_sec,
+                      write_timeout_usec);
+  error = Error::Success;
   return sock;
 }
 
@@ -15881,7 +15988,7 @@ Server::create_server_socket(const std::string &host, int port,
   return detail::create_socket(
       host, std::string(), port, address_family_, socket_flags, tcp_nodelay_,
       ipv6_v6only_, std::move(socket_options),
-      [&](socket_t sock, struct addrinfo &ai, bool & /*quit*/) -> bool {
+      [&](socket_t sock, const struct addrinfo &ai) -> bool {
         if (::bind(sock, ai.ai_addr, static_cast<socklen_t>(ai.ai_addrlen))) {
           output_error_log(Error::BindIPAddress, nullptr);
           return false;

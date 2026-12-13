@@ -3746,23 +3746,60 @@ TEST(ClientStopTest, StopEndsWaitForResponse) {
 // never answers them
 struct SilentListener {
   socket_t sock = INVALID_SOCKET;
-  sockaddr_in addr{};
+  sockaddr_storage addr{};
+  socklen_t addr_len = 0;
   int port = 0;
+  std::vector<socket_t> fillers;
 
-  explicit SilentListener(int backlog = 1) {
-    sock = ::socket(AF_INET, SOCK_STREAM, 0);
-    addr.sin_family = AF_INET;
-    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    socklen_t len = sizeof(addr);
-    if (::bind(sock, reinterpret_cast<sockaddr *>(&addr), len) != 0 ||
+  explicit SilentListener(int backlog = 1, int family = AF_INET,
+                          int port_ = 0) {
+    if (family == AF_INET6) {
+      auto a = reinterpret_cast<sockaddr_in6 *>(&addr);
+      a->sin6_family = AF_INET6;
+      a->sin6_addr = in6addr_loopback;
+      a->sin6_port = htons(static_cast<uint16_t>(port_));
+      addr_len = sizeof(*a);
+    } else {
+      auto a = reinterpret_cast<sockaddr_in *>(&addr);
+      a->sin_family = AF_INET;
+      ::inet_pton(AF_INET, "127.0.0.1", &a->sin_addr);
+      a->sin_port = htons(static_cast<uint16_t>(port_));
+      addr_len = sizeof(*a);
+    }
+    sock = ::socket(family, SOCK_STREAM, 0);
+    if (family == AF_INET6) {
+      set_socket_opt(sock, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+    }
+    if (::bind(sock, reinterpret_cast<sockaddr *>(&addr), addr_len) != 0 ||
         ::listen(sock, backlog) != 0 ||
-        ::getsockname(sock, reinterpret_cast<sockaddr *>(&addr), &len) != 0) {
+        ::getsockname(sock, reinterpret_cast<sockaddr *>(&addr), &addr_len) !=
+            0) {
       detail::close_socket(sock);
       sock = INVALID_SOCKET;
     }
-    port = ntohs(addr.sin_port);
+    port = ntohs(family == AF_INET6
+                     ? reinterpret_cast<sockaddr_in6 *>(&addr)->sin6_port
+                     : reinterpret_cast<sockaddr_in *>(&addr)->sin_port);
   }
-  ~SilentListener() { detail::close_socket(sock); }
+  ~SilentListener() {
+    for (auto filler : fillers) {
+      detail::close_socket(filler);
+    }
+    detail::close_socket(sock);
+  }
+
+#ifndef _WIN32
+  // Fills the backlog, so that further connects get no answer. Windows refuses
+  // them instead.
+  void fill_backlog() {
+    for (auto i = 0; i < 8; i++) {
+      auto filler = ::socket(addr.ss_family, SOCK_STREAM, 0);
+      ::fcntl(filler, F_SETFL, ::fcntl(filler, F_GETFL, 0) | O_NONBLOCK);
+      ::connect(filler, reinterpret_cast<const sockaddr *>(&addr), addr_len);
+      fillers.push_back(filler);
+    }
+  }
+#endif
 
   // The next connection, whose reads give up after 5 seconds
   socket_t accept() const {
@@ -3838,18 +3875,7 @@ TEST(ClientStopTest, StopAsTheConnectionOpensEndsTheRequest) {
 TEST(ClientStopTest, StopEndsAConnect) {
   SilentListener listener(0);
   ASSERT_NE(INVALID_SOCKET, listener.sock);
-  std::vector<socket_t> backlog;
-  auto close_backlog = detail::scope_exit([&] {
-    for (auto sock : backlog) {
-      detail::close_socket(sock);
-    }
-  });
-  for (int i = 0; i < 8; i++) {
-    auto sock = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-    ::connect(sock, reinterpret_cast<const sockaddr *>(&listener.addr),
-              sizeof(listener.addr));
-    backlog.push_back(sock);
-  }
+  listener.fill_backlog();
 
   Client cli("127.0.0.1", listener.port);
   cli.set_connection_timeout(std::chrono::seconds(3));
@@ -3864,6 +3890,162 @@ TEST(ClientStopTest, StopEndsAConnect) {
   }
   EXPECT_EQ(std::future_status::ready, status);
   EXPECT_EQ(Error::Canceled, ended.get());
+}
+#endif
+
+#ifndef _WIN32
+namespace connect_race_test {
+
+// Whether "localhost" resolves to both ::1 and 127.0.0.1
+bool localhost_has_both_families() {
+  struct addrinfo hints{};
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo *res = nullptr;
+  if (::getaddrinfo("localhost", "80", &hints, &res) != 0) { return false; }
+  auto v4 = false;
+  auto v6 = false;
+  for (auto rp = res; rp; rp = rp->ai_next) {
+    v4 = v4 || rp->ai_family == AF_INET;
+    v6 = v6 || rp->ai_family == AF_INET6;
+  }
+  ::freeaddrinfo(res);
+  return v4 && v6;
+}
+
+// A loopback address that never answers
+struct HangingAddress : SilentListener {
+  HangingAddress(int family, int port_) : SilentListener(1, family, port_) {
+    if (sock != INVALID_SOCKET) { fill_backlog(); }
+  }
+};
+
+// localhost:port answering on neither family
+struct HangingLocalhost {
+  HangingAddress v6{AF_INET6, 0};
+  HangingAddress v4{AF_INET, v6.port};
+};
+
+int64_t msec_since(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+} // namespace connect_race_test
+
+class ConnectRaceTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    if (!connect_race_test::localhost_has_both_families()) {
+      GTEST_SKIP() << "localhost does not resolve to both families";
+    }
+  }
+};
+
+// #2719: an address that never answers must not keep the client from the
+// next one
+TEST_F(ConnectRaceTest, HangingFirstAddressFallsBack) {
+  using namespace connect_race_test;
+
+  for (auto hanging_family : {AF_INET6, AF_INET}) {
+    HangingAddress hanging(hanging_family, 0);
+    ASSERT_NE(INVALID_SOCKET, hanging.sock);
+
+    Server svr;
+    svr.Get("/", [](const Request &, Response &res) {
+      res.set_content("ok", "text/plain");
+    });
+    if (!svr.bind_to_port(hanging_family == AF_INET6 ? "127.0.0.1" : "::1",
+                          hanging.port)) {
+      GTEST_SKIP() << "the port is taken on the other family";
+    }
+    auto t = std::thread([&] { svr.listen_after_bind(); });
+    auto se = detail::scope_exit([&] {
+      svr.stop();
+      t.join();
+    });
+    svr.wait_until_ready();
+
+    Client cli("localhost", hanging.port);
+    cli.set_connection_timeout(std::chrono::seconds(2));
+    auto start = std::chrono::steady_clock::now();
+    auto res = cli.Get("/");
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ("ok", res->body);
+    EXPECT_LT(msec_since(start), 1000);
+  }
+}
+
+// An address that fails at once lets the next one start without waiting for
+// the attempt delay
+TEST_F(ConnectRaceTest, RefusedFirstAddressFallsBackAtOnce) {
+  using namespace connect_race_test;
+
+  Server svr;
+  svr.Get("/", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+  auto port = svr.bind_to_any_port("127.0.0.1");
+  ASSERT_GT(port, 0);
+  auto t = std::thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli("localhost", port);
+  auto start = std::chrono::steady_clock::now();
+  auto res = cli.Get("/");
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_LT(msec_since(start), CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND);
+}
+
+// #1878: one connection timeout covers every address, not each of them
+TEST_F(ConnectRaceTest, AllAddressesHangingTimesOutOnce) {
+  using namespace connect_race_test;
+
+  HangingLocalhost hanging;
+  ASSERT_NE(INVALID_SOCKET, hanging.v6.sock);
+  if (hanging.v4.sock == INVALID_SOCKET) {
+    GTEST_SKIP() << "the port is taken on IPv4";
+  }
+
+  const auto timeout = 300;
+  Client cli("localhost", hanging.v6.port);
+  cli.set_connection_timeout(std::chrono::milliseconds(timeout));
+  auto start = std::chrono::steady_clock::now();
+  auto res = cli.Get("/");
+  auto elapsed = msec_since(start);
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::ConnectionTimeout, res.error());
+  EXPECT_GE(elapsed, timeout - 10);
+  EXPECT_LT(elapsed, timeout + CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND / 2);
+}
+
+TEST_F(ConnectRaceTest, StopEndsARacingConnect) {
+  using namespace connect_race_test;
+
+  HangingLocalhost hanging;
+  ASSERT_NE(INVALID_SOCKET, hanging.v6.sock);
+  if (hanging.v4.sock == INVALID_SOCKET) {
+    GTEST_SKIP() << "the port is taken on IPv4";
+  }
+
+  Client cli("localhost", hanging.v6.port);
+  cli.set_connection_timeout(std::chrono::seconds(3));
+  auto start = std::chrono::steady_clock::now();
+  auto ended =
+      std::async(std::launch::async, [&] { return cli.Get("/").error(); });
+
+  // Both attempts are in flight once the attempt delay has passed
+  std::this_thread::sleep_for(std::chrono::milliseconds(
+      CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND + 50));
+  cli.stop();
+  ASSERT_EQ(std::future_status::ready,
+            ended.wait_for(std::chrono::milliseconds(500)));
+  EXPECT_EQ(Error::Canceled, ended.get());
+  EXPECT_LT(msec_since(start), 1000);
 }
 #endif
 
@@ -26076,7 +26258,7 @@ TEST(TlsApiTest, FailedSessionSendsNoCloseNotify) {
   auto connected =
       sock != INVALID_SOCKET &&
       ::connect(sock, reinterpret_cast<const sockaddr *>(&listener.addr),
-                sizeof(listener.addr)) == 0;
+                listener.addr_len) == 0;
   auto ctx = tls::create_client_context();
   tls::set_verify_client(ctx, false);
   auto session = connected ? tls::create_session(ctx, sock) : nullptr;

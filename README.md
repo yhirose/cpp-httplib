@@ -1328,6 +1328,8 @@ cli.set_max_timeout(std::chrono::seconds(5));
 
 `set_max_timeout()` is similar to curl's `--max-time` option, but the deadline only shortens the waits for reading the response. Connecting and writing are bounded by the connection and write timeouts.
 
+When the host has several addresses, the client starts the next one as soon as an attempt fails, or after 250 milliseconds without an answer (`CPPHTTPLIB_CONNECTION_ATTEMPT_DELAY_MSECOND`), and uses the first that connects. The connection timeout covers all of the attempts together.
+
 ### Set maximum payload length for reading a response body
 
 ```c++
