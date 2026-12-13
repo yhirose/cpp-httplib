@@ -36067,6 +36067,49 @@ TEST(KeepAliveParkingTest, FailedTlsHandshakeClosesTheConnection) {
   EXPECT_NE(0, svr.ssl_last_error());
 }
 
+// A failed handshake leaves what the client sent unread, and the server drains
+// it rather than answering with an RST, which on Windows would discard the
+// alert it has just sent
+TEST(SSLServerTest, FailedHandshakeClosesWithoutReset) {
+  using namespace parking_test;
+  for (auto parking : {false, true}) {
+    SCOPED_TRACE(parking);
+    SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
+    ASSERT_TRUE(svr.is_valid());
+    serve_ok(svr, threads(1));
+    svr.set_keep_alive_parking(parking);
+    RunningServer running(svr);
+    Sockets socks;
+
+    // Not TLS, so the handshake fails on the first bytes
+    auto plain = socks.connect(running.port);
+    ASSERT_NE(INVALID_SOCKET, plain);
+    const std::string req(65536, 'x');
+    size_t sent = 0;
+    while (sent < req.size()) {
+      auto n =
+          detail::send_socket(plain, req.data() + sent, req.size() - sent, 0);
+      ASSERT_GT(n, 0);
+      sent += static_cast<size_t>(n);
+    }
+    // Lets the drain end as soon as it has read everything
+#ifdef _WIN32
+    ::shutdown(plain, SD_SEND);
+#else
+    ::shutdown(plain, SHUT_WR);
+#endif
+
+    // Past an alert, if the server sent one, up to a FIN rather than an RST
+    auto deadline = in_ms(1000);
+    auto n = ssize_t(1);
+    char buf[1024];
+    while (n > 0 && readable_by(plain, deadline)) {
+      n = detail::read_socket(plain, buf, sizeof(buf), 0);
+    }
+    EXPECT_EQ(0, n);
+  }
+}
+
 TEST(KeepAliveParkingTest, StopClosesParkedTlsConnections) {
   using namespace parking_test;
   SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
