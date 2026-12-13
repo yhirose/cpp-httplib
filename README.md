@@ -913,6 +913,12 @@ svr.Get("/content", [&](const Request &req, Response &res) {
 });
 ```
 
+### Range requests
+
+The server answers `Range` requests by itself for `set_content()`, `set_file_content()` and `set_content_provider()` with a content length: one range gets `206 Partial Content` with `Content-Range`, several get a `multipart/byteranges` body (ranges that overlap or touch are merged first), and ranges that all fall outside the content get `416 Range Not Satisfiable`.
+
+This happens only while the handler leaves `res.status` unset (or sets it to `206`). A handler that sets `res.status = 200` sends the whole content, and so does a content provider without a content length or a chunked one.
+
 ### 'Expect: 100-continue' handler
 
 By default, the server accepts an `Expect: 100-continue` header and sends a `100 Continue` response when it starts reading the request body. If the request is answered without reading the body, `100 Continue` is not sent and the connection is closed after the response.
