@@ -17882,6 +17882,51 @@ void ClientCertMissing(const ClientCertServerSetup &setup = nullptr) {
 
 TEST(SSLClientServerTest, ClientCertMissing) { ClientCertMissing(); }
 
+// A refusal fails the request once, keeping the alert behind it. On TLS 1.3 it
+// arrives after the client's side of the handshake, at the latest while the
+// body is being sent, and fails the request as a read error.
+TEST(SSLClientServerTest, ClientCertRefusalFailsOnceWithReason) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE, CLIENT_CA_CERT_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  svr.Post("/test", [](const Request &, Response &) { FAIL(); });
+
+  auto port = svr.bind_to_any_port(HOST);
+  ASSERT_LT(0, port);
+  thread t = thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+  svr.wait_until_ready();
+
+  SSLClient cli(HOST, port);
+  cli.enable_server_certificate_verification(false);
+  auto connections = 0;
+  cli.set_socket_options([&](socket_t) { connections++; });
+
+  auto res = cli.Post(
+      "/test", 4,
+      [&](size_t, size_t, DataSink &sink) {
+        // The server has sent its alert once its handshake has failed
+        for (auto i = 0; i < 1000 && svr.ssl_last_error() == 0; i++) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        sink.write("body", 4);
+        return true;
+      },
+      "text/plain");
+
+  ASSERT_FALSE(res);
+  // A refusal is not retried as a connection the server could have closed
+  EXPECT_EQ(1, connections);
+  // wolfSSL and TLS 1.2 notice the refusal before the handshake returns
+  EXPECT_TRUE(res.error() == Error::SSLConnection || res.error() == Error::Read)
+      << to_string(res.error());
+  EXPECT_EQ(static_cast<int>(tls::ErrorCode::Fatal), res.ssl_error());
+  EXPECT_NE(0UL, res.ssl_backend_error());
+}
+
 // A server that requires client certificates must keep requiring them after
 // setup changes it, and keep accepting a client that has one
 void ClientCertStillRequired(const ClientCertServerSetup &setup) {
@@ -25921,6 +25966,79 @@ TEST(SSLClientTest, UnframedBodyEndsOnlyAtCloseNotify) {
     ASSERT_TRUE(res) << to_string(res.error());
     EXPECT_EQ("hello", res->body);
   });
+}
+
+// A failed session sends nothing after the alert for its failure, not even a
+// close_notify on a graceful shutdown: Mbed TLS forbids using it again
+TEST(TlsApiTest, FailedSessionSendsNoCloseNotify) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  std::string received; // What the client sends after the handshake
+  auto server_thread = std::thread([&] {
+    auto sock = listener.accept();
+    if (sock == INVALID_SOCKET) { return; }
+    auto ctx = tls::create_server_context();
+    tls::set_server_cert_file(ctx, SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE,
+                              nullptr);
+    auto session = tls::create_session(ctx, sock);
+    tls::TlsError err;
+    if (tls::accept_nonblocking(session, sock, 5, 0, &err, nullptr)) {
+      // An application data record that fails to decrypt
+      const char record[5 + 32] = {0x17, 0x03, 0x03, 0x00, 0x20};
+      detail::send_socket(sock, record, sizeof(record), 0);
+      char buf[256];
+      ssize_t n;
+      while ((n = detail::read_socket(sock, buf, sizeof(buf), 0)) > 0) {
+        received.append(buf, static_cast<size_t>(n));
+      }
+    }
+    tls::free_session(session);
+    detail::close_socket(sock);
+    tls::free_context(ctx);
+  });
+
+  auto sock = ::socket(AF_INET, SOCK_STREAM, 0);
+  auto connected =
+      sock != INVALID_SOCKET &&
+      ::connect(sock, reinterpret_cast<const sockaddr *>(&listener.addr),
+                sizeof(listener.addr)) == 0;
+  auto ctx = tls::create_client_context();
+  tls::set_verify_client(ctx, false);
+  auto session = connected ? tls::create_session(ctx, sock) : nullptr;
+  tls::TlsError err;
+  auto handshaken =
+      session && tls::connect_nonblocking(session, sock, 5, 0, &err, nullptr);
+  auto read = ssize_t(0);
+  if (handshaken) {
+    char c;
+    do {
+      detail::select_read(sock, 5, 0);
+      read = tls::read(session, &c, 1, err);
+    } while (read < 0 && err.code == tls::ErrorCode::WantRead);
+  }
+  tls::shutdown(session, true);
+  tls::free_session(session);
+  if (sock != INVALID_SOCKET) { detail::close_socket(sock); }
+  tls::free_context(ctx);
+  server_thread.join();
+
+  ASSERT_TRUE(handshaken);
+  ASSERT_EQ(-1, read);
+  ASSERT_EQ(tls::ErrorCode::Fatal, err.code);
+  // Each record starts with a 5-byte header that ends with its length
+  auto records = 0;
+  for (size_t i = 0; i + 5 <= received.size(); records++) {
+    auto len = static_cast<size_t>(static_cast<unsigned char>(received[i + 3]))
+                   << 8 |
+               static_cast<unsigned char>(received[i + 4]);
+    i += 5 + len;
+  }
+  EXPECT_LE(records, 1);
 }
 #endif
 
