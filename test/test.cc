@@ -15101,7 +15101,154 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
     EXPECT_EQ("next", next->body);
   }
 }
+
+TEST(ClientRequestFramingTest, CompressedBodyWithContentReceiver) {
+  Server svr;
+  std::string seen_encoding;
+  auto handler = [&](const Request &req, Response &res) {
+    seen_encoding = req.get_header_value("Content-Encoding");
+    res.set_content(req.body, "text/plain");
+  };
+  svr.Post("/echo", handler);
+  svr.Put("/echo", handler);
+  svr.Patch("/echo", handler);
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_compress(true);
+  std::string sent_body;
+  cli.set_logger(
+      [&](const Request &req, const Response &) { sent_body = req.body; });
+
+  using MethodCall =
+      std::function<Result(const Headers &, const std::string &,
+                           ContentReceiver, DownloadProgress)>;
+  std::vector<std::pair<const char *, MethodCall>> methods = {
+      {"POST",
+       [&](const Headers &h, const std::string &b, ContentReceiver r,
+           DownloadProgress p) {
+         return cli.Post("/echo", h, b, "text/plain", std::move(r),
+                         std::move(p));
+       }},
+      {"PUT",
+       [&](const Headers &h, const std::string &b, ContentReceiver r,
+           DownloadProgress p) {
+         return cli.Put("/echo", h, b, "text/plain", std::move(r),
+                        std::move(p));
+       }},
+      {"PATCH",
+       [&](const Headers &h, const std::string &b, ContentReceiver r,
+           DownloadProgress p) {
+         return cli.Patch("/echo", h, b, "text/plain", std::move(r),
+                          std::move(p));
+       }},
+  };
+
+  const Headers headers = {{"X-Test", "1"}};
+  for (const auto &entry : methods) {
+    for (const auto &payload : {std::string(1024, 'a'), std::string()}) {
+      SCOPED_TRACE(std::string(entry.first) + ":" +
+                   std::to_string(payload.size()));
+      seen_encoding.clear();
+      sent_body.clear();
+      std::string received;
+      auto progress_called = false;
+
+      auto res = entry.second(
+          headers, payload,
+          [&](const char *data, size_t len) {
+            received.append(data, len);
+            return true;
+          },
+          [&](uint64_t, uint64_t) {
+            progress_called = true;
+            return true;
+          });
+
+      ASSERT_TRUE(res) << to_string(res.error());
+      EXPECT_EQ(StatusCode::OK_200, res->status);
+      EXPECT_EQ(payload, received);
+      EXPECT_TRUE(res->body.empty());
+      EXPECT_FALSE(seen_encoding.empty());
+      EXPECT_EQ(seen_encoding,
+                res.get_request_header_value("Content-Encoding"));
+      EXPECT_NE(payload, sent_body);
+      if (!payload.empty()) {
+        EXPECT_LT(sent_body.size(), payload.size());
+        EXPECT_TRUE(progress_called);
+      }
+    }
+  }
+}
 #endif
+
+TEST(ClientRequestFramingTest, NullContentReceiverBuffersBody) {
+  Server svr;
+  auto handler = [](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  };
+  svr.Post("/echo", handler);
+  svr.Put("/echo", handler);
+  svr.Patch("/echo", handler);
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  const Headers headers = {{"X-Test", "1"}};
+
+  using MethodCall =
+      std::function<Result(const Headers &, const std::string &,
+                           ContentReceiver, DownloadProgress)>;
+  std::vector<std::pair<const char *, MethodCall>> methods = {
+      {"POST",
+       [&](const Headers &h, const std::string &b, ContentReceiver r,
+           DownloadProgress p) {
+         return cli.Post("/echo", h, b, "text/plain", std::move(r),
+                         std::move(p));
+       }},
+      {"PUT",
+       [&](const Headers &h, const std::string &b, ContentReceiver r,
+           DownloadProgress p) {
+         return cli.Put("/echo", h, b, "text/plain", std::move(r),
+                        std::move(p));
+       }},
+      {"PATCH",
+       [&](const Headers &h, const std::string &b, ContentReceiver r,
+           DownloadProgress p) {
+         return cli.Patch("/echo", h, b, "text/plain", std::move(r),
+                          std::move(p));
+       }},
+  };
+
+  for (const auto &entry : methods) {
+    SCOPED_TRACE(entry.first);
+    auto progress_called = false;
+    auto res = entry.second(
+        headers, "hello", nullptr,
+        [&](uint64_t, uint64_t) {
+          progress_called = true;
+          return true;
+        });
+
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status);
+    EXPECT_EQ("hello", res->body);
+    EXPECT_TRUE(progress_called);
+  }
+}
 
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 TEST(DataSinkTest, CompressedRequestProviderThatFinishesEarlyFails) {

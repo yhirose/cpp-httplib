@@ -19192,21 +19192,27 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
   req.method = "POST";
   req.path = path;
   req.headers = headers;
-  req.body = body;
-  req.content_receiver =
-      [content_receiver](const char *data, size_t data_length,
-                         size_t /*offset*/, size_t /*total_length*/) {
-        return content_receiver(data, data_length);
-      };
   req.download_progress = std::move(progress);
-
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
 
-  if (!content_type.empty()) { req.set_header("Content-Type", content_type); }
+  auto error = Error::Success;
 
-  return send_(std::move(req));
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  // Hold the request lock until the Result has read this request's TLS error
+  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
+#endif
+  auto res = send_with_content_provider_and_receiver(
+      req, body.data(), body.size(), nullptr, nullptr, content_type,
+      std::move(content_receiver), error);
+
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  return Result{std::move(res), error, std::move(req.headers), last_ssl_error_,
+                last_backend_error_};
+#else
+  return Result{std::move(res), error, std::move(req.headers)};
+#endif
 }
 
 inline Result ClientImpl::Put(const std::string &path) {
@@ -19389,21 +19395,27 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
   req.method = "PUT";
   req.path = path;
   req.headers = headers;
-  req.body = body;
-  req.content_receiver =
-      [content_receiver](const char *data, size_t data_length,
-                         size_t /*offset*/, size_t /*total_length*/) {
-        return content_receiver(data, data_length);
-      };
   req.download_progress = std::move(progress);
-
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
 
-  if (!content_type.empty()) { req.set_header("Content-Type", content_type); }
+  auto error = Error::Success;
 
-  return send_(std::move(req));
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  // Hold the request lock until the Result has read this request's TLS error
+  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
+#endif
+  auto res = send_with_content_provider_and_receiver(
+      req, body.data(), body.size(), nullptr, nullptr, content_type,
+      std::move(content_receiver), error);
+
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  return Result{std::move(res), error, std::move(req.headers), last_ssl_error_,
+                last_backend_error_};
+#else
+  return Result{std::move(res), error, std::move(req.headers)};
+#endif
 }
 
 inline Result ClientImpl::Patch(const std::string &path) {
@@ -19588,21 +19600,27 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
   req.method = "PATCH";
   req.path = path;
   req.headers = headers;
-  req.body = body;
-  req.content_receiver =
-      [content_receiver](const char *data, size_t data_length,
-                         size_t /*offset*/, size_t /*total_length*/) {
-        return content_receiver(data, data_length);
-      };
   req.download_progress = std::move(progress);
-
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
 
-  if (!content_type.empty()) { req.set_header("Content-Type", content_type); }
+  auto error = Error::Success;
 
-  return send_(std::move(req));
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  // Hold the request lock until the Result has read this request's TLS error
+  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
+#endif
+  auto res = send_with_content_provider_and_receiver(
+      req, body.data(), body.size(), nullptr, nullptr, content_type,
+      std::move(content_receiver), error);
+
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  return Result{std::move(res), error, std::move(req.headers), last_ssl_error_,
+                last_backend_error_};
+#else
+  return Result{std::move(res), error, std::move(req.headers)};
+#endif
 }
 
 inline Result ClientImpl::Delete(const std::string &path,
