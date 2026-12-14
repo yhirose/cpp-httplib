@@ -22696,6 +22696,80 @@ TEST(RedirectTest, RelativeLocationStaysOnHost) {
   EXPECT_EQ(0, other_hits.load());
 }
 
+TEST(RedirectTest, SeeOtherPreservesNonContentHeaders) {
+  Server other;
+  Request other_req;
+  other.Get("/result", [&](const Request &req, Response &res) {
+    other_req = req;
+    res.set_content("other", "text/plain");
+  });
+  auto other_port = other.bind_to_any_port("127.0.0.1");
+  auto other_thread = std::thread([&]() { other.listen_after_bind(); });
+
+  Server svr;
+  Request same_req;
+  svr.Post("/submit", [](const Request & /*req*/, Response &res) {
+    res.set_redirect("/result", StatusCode::SeeOther_303);
+  });
+  svr.Post("/submit-other", [&](const Request & /*req*/, Response &res) {
+    res.set_redirect("http://127.0.0.1:" + std::to_string(other_port) +
+                         "/result",
+                     StatusCode::SeeOther_303);
+  });
+  svr.Get("/result", [&](const Request &req, Response &res) {
+    same_req = req;
+    res.set_content("same", "text/plain");
+  });
+  auto port = svr.bind_to_any_port(HOST);
+  auto thread = std::thread([&]() { svr.listen_after_bind(); });
+
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    thread.join();
+    other.stop();
+    other_thread.join();
+    ASSERT_FALSE(svr.is_running());
+    ASSERT_FALSE(other.is_running());
+  });
+
+  svr.wait_until_ready();
+  other.wait_until_ready();
+
+  Headers req_headers = {
+      {"Accept", "application/json"},    {"Cookie", "session=abc"},
+      {"Authorization", "Bearer token"}, {"X-Request-Id", "req-42"},
+      {"Content-Length", "7"},           {"Content-Encoding", "identity"},
+      {"Content-Language", "en"},        {"Content-Location", "/orig"},
+      {"Content-Range", "bytes 0-6/7"},  {"Expect", "100-continue"},
+  };
+
+  auto check = [&](const std::string &path, const std::string &body,
+                   const Request &seen, bool same_origin) {
+    Client cli(HOST, port);
+    cli.set_follow_location(true);
+
+    auto res = cli.Post(path, req_headers, "payload", "text/plain");
+    ASSERT_TRUE(res) << path << ": " << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status) << path;
+    EXPECT_EQ(body, res->body) << path;
+    EXPECT_EQ("GET", seen.method) << path;
+    EXPECT_TRUE(seen.body.empty()) << path;
+    EXPECT_EQ("application/json", seen.get_header_value("Accept")) << path;
+    EXPECT_EQ("req-42", seen.get_header_value("X-Request-Id")) << path;
+    EXPECT_EQ(same_origin, seen.has_header("Cookie")) << path;
+    EXPECT_EQ(same_origin, seen.has_header("Authorization")) << path;
+    for (auto name :
+         {"Content-Length", "Content-Type", "Content-Encoding",
+          "Content-Language", "Content-Location", "Content-Range", "Expect"}) {
+      EXPECT_FALSE(seen.has_header(name)) << path << ": " << name;
+    }
+  };
+
+  // Credentials survive only on the same origin
+  check("/submit", "same", same_req, true);
+  check("/submit-other", "other", other_req, false);
+}
+
 #ifdef CPPHTTPLIB_SSL_ENABLED
 TEST(RedirectTest, Issue2185_Online) {
   SSLClient client("github.com");
