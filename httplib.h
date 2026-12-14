@@ -10334,10 +10334,15 @@ inline bool redirect(T &cli, Request &req, Response &res,
       (req.method != "GET" && req.method != "HEAD")) {
     new_req.method = "GET";
     new_req.body.clear();
-    new_req.headers.clear();
     new_req.content_length_ = 0;
     new_req.content_provider_ = nullptr;
     new_req.is_chunked_content_provider_ = false;
+    // A request changed to GET loses its content headers (RFC 9110 15.4)
+    for (const char *name :
+         {"Content-Length", "Content-Type", "Content-Encoding",
+          "Content-Language", "Content-Location", "Content-Range", "Expect"}) {
+      new_req.headers.erase(name);
+    }
   }
 
   Response new_res;
