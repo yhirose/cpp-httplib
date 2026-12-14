@@ -15127,9 +15127,8 @@ TEST(ClientRequestFramingTest, CompressedBodyWithContentReceiver) {
   cli.set_logger(
       [&](const Request &req, const Response &) { sent_body = req.body; });
 
-  using MethodCall =
-      std::function<Result(const Headers &, const std::string &,
-                           ContentReceiver, DownloadProgress)>;
+  using MethodCall = std::function<Result(const Headers &, const std::string &,
+                                          ContentReceiver, DownloadProgress)>;
   std::vector<std::pair<const char *, MethodCall>> methods = {
       {"POST",
        [&](const Headers &h, const std::string &b, ContentReceiver r,
@@ -15209,9 +15208,8 @@ TEST(ClientRequestFramingTest, NullContentReceiverBuffersBody) {
   Client cli(HOST, port);
   const Headers headers = {{"X-Test", "1"}};
 
-  using MethodCall =
-      std::function<Result(const Headers &, const std::string &,
-                           ContentReceiver, DownloadProgress)>;
+  using MethodCall = std::function<Result(const Headers &, const std::string &,
+                                          ContentReceiver, DownloadProgress)>;
   std::vector<std::pair<const char *, MethodCall>> methods = {
       {"POST",
        [&](const Headers &h, const std::string &b, ContentReceiver r,
@@ -15236,12 +15234,10 @@ TEST(ClientRequestFramingTest, NullContentReceiverBuffersBody) {
   for (const auto &entry : methods) {
     SCOPED_TRACE(entry.first);
     auto progress_called = false;
-    auto res = entry.second(
-        headers, "hello", nullptr,
-        [&](uint64_t, uint64_t) {
-          progress_called = true;
-          return true;
-        });
+    auto res = entry.second(headers, "hello", nullptr, [&](uint64_t, uint64_t) {
+      progress_called = true;
+      return true;
+    });
 
     ASSERT_TRUE(res) << to_string(res.error());
     EXPECT_EQ(StatusCode::OK_200, res->status);
