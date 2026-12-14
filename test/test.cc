@@ -15061,6 +15061,22 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
   EXPECT_FALSE(smuggled);
 }
 
+static Result send_body_with_receiver(Client &cli, const std::string &method,
+                                      const std::string &body,
+                                      ContentReceiver receiver,
+                                      DownloadProgress progress) {
+  if (method == "POST") {
+    return cli.Post("/echo", Headers(), body, "text/plain", std::move(receiver),
+                    std::move(progress));
+  }
+  if (method == "PUT") {
+    return cli.Put("/echo", Headers(), body, "text/plain", std::move(receiver),
+                   std::move(progress));
+  }
+  return cli.Patch("/echo", Headers(), body, "text/plain", std::move(receiver),
+                   std::move(progress));
+}
+
 #if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
     defined(CPPHTTPLIB_ZSTD_SUPPORT)
 TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
@@ -15119,7 +15135,103 @@ TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
     EXPECT_EQ("next", next->body);
   }
 }
+
+TEST(ClientRequestFramingTest, CompressedBodyWithContentReceiver) {
+  Server svr;
+  std::string seen_encoding;
+  auto handler = [&](const Request &req, Response &res) {
+    seen_encoding = req.get_header_value("Content-Encoding");
+    res.set_content(req.body, "text/plain");
+  };
+  svr.Post("/echo", handler);
+  svr.Put("/echo", handler);
+  svr.Patch("/echo", handler);
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_compress(true);
+  std::string sent_body;
+  cli.set_logger(
+      [&](const Request &req, const Response &) { sent_body = req.body; });
+
+  for (auto method : {"POST", "PUT", "PATCH"}) {
+    for (const auto &payload : {std::string(1024, 'a'), std::string()}) {
+      SCOPED_TRACE(std::string(method) + ":" + std::to_string(payload.size()));
+      seen_encoding.clear();
+      sent_body.clear();
+      std::string received;
+      size_t progress_total = 0;
+
+      auto res = send_body_with_receiver(
+          cli, method, payload,
+          [&](const char *data, size_t len) {
+            received.append(data, len);
+            return true;
+          },
+          [&](size_t, size_t total) {
+            progress_total = total;
+            return true;
+          });
+
+      ASSERT_TRUE(res) << to_string(res.error());
+      EXPECT_EQ(StatusCode::OK_200, res->status);
+      EXPECT_EQ(payload, received);
+      EXPECT_TRUE(res->body.empty());
+      EXPECT_FALSE(seen_encoding.empty());
+      EXPECT_EQ(seen_encoding,
+                res.get_request_header_value("Content-Encoding"));
+      if (payload.empty()) {
+        EXPECT_FALSE(sent_body.empty());
+      } else {
+        EXPECT_LT(sent_body.size(), payload.size());
+        EXPECT_EQ(payload.size(), progress_total);
+      }
+    }
+  }
+}
 #endif
+
+TEST(ClientRequestFramingTest, NullContentReceiverBuffersBody) {
+  Server svr;
+  auto handler = [](const Request &req, Response &res) {
+    res.set_content(req.body, "text/plain");
+  };
+  svr.Post("/echo", handler);
+  svr.Put("/echo", handler);
+  svr.Patch("/echo", handler);
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+
+  for (auto method : {"POST", "PUT", "PATCH"}) {
+    SCOPED_TRACE(method);
+    auto progress_called = false;
+    auto res = send_body_with_receiver(cli, method, "hello", nullptr,
+                                       [&](size_t, size_t) {
+                                         progress_called = true;
+                                         return true;
+                                       });
+
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status);
+    EXPECT_EQ("hello", res->body);
+    EXPECT_TRUE(progress_called);
+  }
+}
 
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 TEST(DataSinkTest, CompressedRequestProviderThatFinishesEarlyFails) {
