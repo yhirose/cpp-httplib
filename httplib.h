@@ -15526,6 +15526,9 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
   }
   detail::prefer_assigned_body(res);
 
+  // RFC 9112 6.1: an HTTP/1.0 client does not know the chunked coding.
+  if (req.version == "HTTP/1.0") { res.is_chunked_content_provider_ = false; }
+
   std::string content_type;
   std::string boundary;
   if (need_apply_ranges) { apply_ranges(req, res, content_type, boundary); }

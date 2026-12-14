@@ -13747,6 +13747,45 @@ TEST(StreamingTest, ChunkedZeroLengthWriteDoesNotEndTheBody) {
   EXPECT_EQ("hello", res->body);
 }
 
+TEST(StreamingTest, ChunkedProviderIsNotChunkedForHttp10) {
+  // RFC 9112 6.1: an HTTP/1.0 client would take the chunk framing for body.
+  Server svr;
+
+  svr.Get("/stream", [](const Request & /*req*/, Response &res) {
+    res.set_chunked_content_provider("text/plain",
+                                     [](size_t offset, DataSink &sink) {
+                                       if (offset == 0) {
+                                         sink.write("hello", 5);
+                                       } else {
+                                         sink.done();
+                                       }
+                                       return true;
+                                     });
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto listen_se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  // Also with keep-alive: closing the connection is what ends the body.
+  for (auto connection : {"", "Connection: keep-alive\r\n"}) {
+    std::string resp;
+    ASSERT_TRUE(send_request(
+        2, std::string("GET /stream HTTP/1.0\r\n") + connection + "\r\n", &resp,
+        port));
+    EXPECT_EQ("HTTP/1.1 200 OK", resp.substr(0, 15)) << connection;
+    EXPECT_EQ(std::string::npos, resp.find("Transfer-Encoding")) << connection;
+    EXPECT_NE(std::string::npos, resp.find("Connection: close")) << connection;
+    EXPECT_EQ("hello", resp.substr(resp.find("\r\n\r\n") + 4)) << connection;
+  }
+}
+
 TEST(StreamingTest, NoContentLengthStreaming) {
   Server svr;
 
