@@ -8754,51 +8754,78 @@ inline EncodingType encoding_type(const Request &req,
   auto s = get_combined_header_value(req.headers, "Accept-Encoding");
   if (s.empty()) { return EncodingType::None; }
 
-  // Single-pass: iterate tokens and track the best supported encoding.
-  // Server preference breaks ties (br > gzip > zstd).
-  EncodingType best = EncodingType::None;
-  double best_q = 0.0; // q=0 means "not acceptable"
-
-  // Server preference: Brotli > Gzip > Zstd (lower = more preferred)
-  auto priority = [](EncodingType t) -> int {
-    switch (t) {
-    case EncodingType::Brotli: return 0;
-    case EncodingType::Gzip: return 1;
-    case EncodingType::Zstd: return 2;
-    default: return 3;
-    }
-  };
+  // Record the quality of each supported coding the client named, plus the
+  // "*" quality, which RFC 9110 Section 12.5.3 applies to any available
+  // coding not explicitly listed. An explicit q=0 therefore still excludes
+  // its coding when a wildcard would otherwise allow it. Server preference
+  // breaks ties (br > gzip > zstd).
+  // Indexed by server preference: Brotli, Gzip, Zstd. -1 means not listed.
+  double explicit_q[3] = {-1.0, -1.0, -1.0};
+  double wildcard_q = -1.0;
 
   std::string name;
   split(s.data(), s.data() + s.size(), ',', [&](const char *b, const char *e) {
     double quality = 1.0;
     if (!parse_quality(b, e, name, quality)) { return; }
-    if (quality <= 0.0) { return; }
 
-    EncodingType type = EncodingType::None;
+    if (name == "*") {
+      wildcard_q = (std::max)(wildcard_q, quality);
+      return;
+    }
+
+    auto index = -1;
 #ifdef CPPHTTPLIB_BROTLI_SUPPORT
-    if (case_ignore::equal(name, "br")) { type = EncodingType::Brotli; }
+    if (case_ignore::equal(name, "br")) { index = 0; }
 #endif
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
-    if (type == EncodingType::None && case_ignore::equal(name, "gzip")) {
-      type = EncodingType::Gzip;
+    // "x-gzip" is the older name of the gzip coding (RFC 9110
+    // Section 8.4.1.3), so it names the same coding here too.
+    if (index < 0 && (case_ignore::equal(name, "gzip") ||
+                      case_ignore::equal(name, "x-gzip"))) {
+      index = 1;
     }
 #endif
 #ifdef CPPHTTPLIB_ZSTD_SUPPORT
-    if (type == EncodingType::None && case_ignore::equal(name, "zstd")) {
-      type = EncodingType::Zstd;
-    }
+    if (index < 0 && case_ignore::equal(name, "zstd")) { index = 2; }
 #endif
 
-    if (type == EncodingType::None) { return; }
-
-    // Higher q-value wins; for equal q, server preference breaks ties
-    if (quality > best_q ||
-        (quality == best_q && priority(type) < priority(best))) {
-      best_q = quality;
-      best = type;
+    if (index >= 0) {
+      explicit_q[index] = (std::max)(explicit_q[index], quality);
     }
   });
+
+  static const EncodingType candidates[3] = {EncodingType::Brotli,
+                                             EncodingType::Gzip,
+                                             EncodingType::Zstd};
+  static const bool available[3] = {
+#ifdef CPPHTTPLIB_BROTLI_SUPPORT
+      true,
+#else
+      false,
+#endif
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+      true,
+#else
+      false,
+#endif
+#ifdef CPPHTTPLIB_ZSTD_SUPPORT
+      true,
+#else
+      false,
+#endif
+  };
+
+  EncodingType best = EncodingType::None;
+  double best_q = 0.0; // q=0 means "not acceptable"
+  for (auto i = 0; i < 3; i++) {
+    if (!available[i]) { continue; }
+    auto quality = explicit_q[i] >= 0.0 ? explicit_q[i] : wildcard_q;
+    // Higher q-value wins; iterating in preference order breaks ties.
+    if (quality > best_q) {
+      best_q = quality;
+      best = candidates[i];
+    }
+  }
 
   return best;
 }

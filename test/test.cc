@@ -2702,6 +2702,69 @@ TEST(ParseAcceptEncoding8, AcceptEncodingQValuePriority) {
 #endif
 }
 
+TEST(ParseAcceptEncodingTest, XGzipNamesTheGzipCoding) {
+  // "x-gzip" is the older name of the gzip coding (RFC 9110 Section
+  // 8.4.1.3), so naming it accepts a gzip response.
+  for (const auto &value : {"x-gzip", "X-GZIP;q=0.5"}) {
+    Request req;
+    req.set_header("Accept-Encoding", value);
+
+    Response res;
+    res.set_header("Content-Type", "text/plain");
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+    EXPECT_EQ(detail::EncodingType::Gzip, detail::encoding_type(req, res))
+        << value;
+#else
+    EXPECT_EQ(detail::EncodingType::None, detail::encoding_type(req, res))
+        << value;
+#endif
+  }
+}
+
+TEST(ParseAcceptEncodingTest, WildcardMatchesUnlistedCodings) {
+  // RFC 9110 Section 12.5.3: "*" matches any available content coding not
+  // explicitly listed, so an explicit q=0 still excludes its coding.
+  auto encoding_for = [](const char *value) {
+    Request req;
+    req.set_header("Accept-Encoding", value);
+
+    Response res;
+    res.set_header("Content-Type", "text/plain");
+
+    return detail::encoding_type(req, res);
+  };
+
+#ifdef CPPHTTPLIB_BROTLI_SUPPORT
+  EXPECT_EQ(detail::EncodingType::Brotli, encoding_for("*"));
+  EXPECT_EQ(detail::EncodingType::Brotli, encoding_for("*;q=0.5"));
+  EXPECT_EQ(detail::EncodingType::Brotli, encoding_for("gzip;q=0, *"));
+  EXPECT_EQ(detail::EncodingType::Brotli, encoding_for("x-gzip;q=0, *"));
+#elif CPPHTTPLIB_ZLIB_SUPPORT
+  EXPECT_EQ(detail::EncodingType::Gzip, encoding_for("*"));
+  EXPECT_EQ(detail::EncodingType::Gzip, encoding_for("*;q=0.5"));
+#elif CPPHTTPLIB_ZSTD_SUPPORT
+  EXPECT_EQ(detail::EncodingType::Zstd, encoding_for("*"));
+  EXPECT_EQ(detail::EncodingType::Zstd, encoding_for("*;q=0.5"));
+  EXPECT_EQ(detail::EncodingType::Zstd, encoding_for("gzip;q=0, *"));
+#else
+  EXPECT_EQ(detail::EncodingType::None, encoding_for("*"));
+#endif
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+  EXPECT_EQ(detail::EncodingType::Gzip, encoding_for("br;q=0, *"));
+  EXPECT_EQ(detail::EncodingType::Gzip, encoding_for("*;q=0, gzip"));
+#elif CPPHTTPLIB_ZSTD_SUPPORT
+  EXPECT_EQ(detail::EncodingType::Zstd, encoding_for("br;q=0, *"));
+#else
+  EXPECT_EQ(detail::EncodingType::None, encoding_for("br;q=0, *"));
+#endif
+
+  EXPECT_EQ(detail::EncodingType::None, encoding_for("*;q=0"));
+  EXPECT_EQ(detail::EncodingType::None,
+            encoding_for("gzip;q=0, br;q=0, zstd;q=0, *"));
+}
+
 TEST(BufferStreamTest, read) {
   detail::BufferStream strm1;
   Stream &strm = strm1;
