@@ -8919,6 +8919,28 @@ inline bool parse_quality(const char *b, const char *e, std::string &token,
   return !invalid;
 }
 
+// Content codings are case-insensitive (RFC 9110 8.4.1). Matching them
+// case-sensitively would make a response labeled e.g. "GZIP" look like an
+// unknown coding, and its payload would be handed back still compressed.
+// "x-gzip" is the same coding under its older name, which a recipient should
+// treat as "gzip" (RFC 9110 8.4.1.3).
+inline bool is_gzip_encoding(const std::string &encoding) {
+  return case_ignore::equal(encoding, "gzip") ||
+         case_ignore::equal(encoding, "x-gzip");
+}
+
+inline bool is_zlib_encoding(const std::string &encoding) {
+  return is_gzip_encoding(encoding) || case_ignore::equal(encoding, "deflate");
+}
+
+inline bool is_brotli_encoding(const std::string &encoding) {
+  return case_ignore::equal(encoding, "br");
+}
+
+inline bool is_zstd_encoding(const std::string &encoding) {
+  return case_ignore::equal(encoding, "zstd");
+}
+
 inline EncodingType encoding_type(const Request &req,
                                   const std::string &content_type) {
   if (!can_compress_content_type(content_type)) { return EncodingType::None; }
@@ -8949,15 +8971,15 @@ inline EncodingType encoding_type(const Request &req,
 
     EncodingType type = EncodingType::None;
 #ifdef CPPHTTPLIB_BROTLI_SUPPORT
-    if (case_ignore::equal(name, "br")) { type = EncodingType::Brotli; }
+    if (is_brotli_encoding(name)) { type = EncodingType::Brotli; }
 #endif
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
-    if (type == EncodingType::None && case_ignore::equal(name, "gzip")) {
+    if (type == EncodingType::None && is_gzip_encoding(name)) {
       type = EncodingType::Gzip;
     }
 #endif
 #ifdef CPPHTTPLIB_ZSTD_SUPPORT
-    if (type == EncodingType::None && case_ignore::equal(name, "zstd")) {
+    if (type == EncodingType::None && is_zstd_encoding(name)) {
       type = EncodingType::Zstd;
     }
 #endif
@@ -9333,25 +9355,6 @@ inline bool zstd_decompressor::decompress(const char *data, size_t data_length,
   return true;
 }
 #endif
-
-// Content codings are case-insensitive (RFC 9110 8.4.1). Matching them
-// case-sensitively would make a response labeled e.g. "GZIP" look like an
-// unknown coding, and its payload would be handed back still compressed.
-// "x-gzip" is the same coding under its older name, which a recipient should
-// treat as "gzip" (RFC 9110 8.4.1.3).
-inline bool is_zlib_encoding(const std::string &encoding) {
-  return case_ignore::equal(encoding, "gzip") ||
-         case_ignore::equal(encoding, "x-gzip") ||
-         case_ignore::equal(encoding, "deflate");
-}
-
-inline bool is_brotli_encoding(const std::string &encoding) {
-  return case_ignore::equal(encoding, "br");
-}
-
-inline bool is_zstd_encoding(const std::string &encoding) {
-  return case_ignore::equal(encoding, "zstd");
-}
 
 // Returns true if the content coding is one cpp-httplib is able to decompress
 // when the corresponding support is compiled in.

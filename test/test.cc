@@ -2659,6 +2659,24 @@ TEST(ParseAcceptEncoding6, AcceptEncodingXGzipQZero) {
   EXPECT_TRUE(ret == detail::EncodingType::None);
 }
 
+TEST(ParseAcceptEncodingTest, XGzipNamesTheGzipCoding) {
+  for (const auto &value : {"x-gzip", "X-GZIP;q=0.5"}) {
+    Request req;
+    req.set_header("Accept-Encoding", value);
+
+    Response res;
+    res.set_header("Content-Type", "text/plain");
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+    EXPECT_EQ(detail::EncodingType::Gzip, detail::encoding_type(req, res))
+        << value;
+#else
+    EXPECT_EQ(detail::EncodingType::None, detail::encoding_type(req, res))
+        << value;
+#endif
+  }
+}
+
 TEST(ParseAcceptEncoding7, AcceptEncodingCaseInsensitive) {
   // RFC 7231: Accept-Encoding values are case-insensitive
   Request req;
