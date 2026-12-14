@@ -15521,10 +15521,7 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
   }
   detail::prefer_assigned_body(res);
 
-  // RFC 9112 6.1: a response to an HTTP/1.0 request must not carry
-  // Transfer-Encoding, as its sender does not know the chunked coding. The
-  // body of a chunked provider goes out as it is instead, and ends where the
-  // connection does, as one from a provider without a length.
+  // RFC 9112 6.1: an HTTP/1.0 client does not know the chunked coding.
   if (req.version == "HTTP/1.0") { res.is_chunked_content_provider_ = false; }
 
   std::string content_type;

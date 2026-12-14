@@ -13748,10 +13748,7 @@ TEST(StreamingTest, ChunkedZeroLengthWriteDoesNotEndTheBody) {
 }
 
 TEST(StreamingTest, ChunkedProviderIsNotChunkedForHttp10) {
-  // RFC 9112 6.1: a server must not send Transfer-Encoding in a response to an
-  // HTTP/1.0 request, whose sender does not know the chunked coding and would
-  // take the chunk framing for part of the body. The body goes out as it is
-  // and ends where the connection does.
+  // RFC 9112 6.1: an HTTP/1.0 client would take the chunk framing for body.
   Server svr;
 
   svr.Get("/stream", [](const Request & /*req*/, Response &res) {
