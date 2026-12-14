@@ -11784,7 +11784,7 @@ TEST_F(ServerTest, Brotli) {
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ("br", res->get_header_value("Content-Encoding"));
   EXPECT_EQ("text/plain", res->get_header_value("Content-Type"));
-  EXPECT_EQ("19", res->get_header_value("Content-Length"));
+  EXPECT_EQ("18", res->get_header_value("Content-Length"));
   EXPECT_EQ("123456789012345678901234567890123456789012345678901234567890123456"
             "7890123456789012345678901234567890",
             res->body);
@@ -31189,7 +31189,8 @@ TEST(WebSocketPreRoutingTest, RejectWithoutAuth) {
     Headers headers = {{"Upgrade", "websocket"},
                        {"Connection", "Upgrade"},
                        {"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="},
-                       {"Sec-WebSocket-Version", "13"}};
+                       {"Sec-WebSocket-Version", "13"},
+                       {"Accept-Encoding", ""}};
     auto res = cli.Get("/ws", headers);
     ASSERT_TRUE(res);
     EXPECT_EQ(StatusCode::Unauthorized_401, res->status);
@@ -31387,7 +31388,8 @@ TEST(WebSocketPreRequestTest, RejectWithoutAuth) {
     Headers headers = {{"Upgrade", "websocket"},
                        {"Connection", "Upgrade"},
                        {"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="},
-                       {"Sec-WebSocket-Version", "13"}};
+                       {"Sec-WebSocket-Version", "13"},
+                       {"Accept-Encoding", ""}};
     auto res = cli.Get("/ws/1", headers);
     ASSERT_TRUE(res);
     EXPECT_EQ(StatusCode::Unauthorized_401, res->status);

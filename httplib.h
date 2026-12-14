@@ -9186,6 +9186,9 @@ inline bool gzip_decompressor::decompress(const char *data, size_t data_length,
 #ifdef CPPHTTPLIB_BROTLI_SUPPORT
 inline brotli_compressor::brotli_compressor() {
   state_ = BrotliEncoderCreateInstance(nullptr, nullptr, nullptr);
+  // The library default, 11, is meant for compressing ahead of time. 5 is
+  // about as fast as gzip and still smaller.
+  BrotliEncoderSetParameter(state_, BROTLI_PARAM_QUALITY, 5);
 }
 
 inline brotli_compressor::~brotli_compressor() {
@@ -9276,7 +9279,7 @@ inline bool brotli_decompressor::decompress(const char *data,
 #ifdef CPPHTTPLIB_ZSTD_SUPPORT
 inline zstd_compressor::zstd_compressor() {
   ctx_ = ZSTD_createCCtx();
-  ZSTD_CCtx_setParameter(ctx_, ZSTD_c_compressionLevel, ZSTD_fast);
+  ZSTD_CCtx_setParameter(ctx_, ZSTD_c_compressionLevel, 1);
 }
 
 inline zstd_compressor::~zstd_compressor() { ZSTD_freeCCtx(ctx_); }
