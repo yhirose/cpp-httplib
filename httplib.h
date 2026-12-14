@@ -3254,7 +3254,8 @@ private:
       ContentProvider content_provider,
       ContentProviderWithoutLength content_provider_without_length,
       const std::string &content_type, ContentReceiver content_receiver,
-      UploadProgress progress);
+      UploadProgress upload_progress,
+      DownloadProgress download_progress = nullptr);
   ContentProviderWithoutLength get_multipart_content_provider(
       const std::string &boundary, const UploadFormDataItems &items,
       const FormDataProviderItems &provider_items) const;
@@ -18578,12 +18579,13 @@ inline Result ClientImpl::send_with_content_provider_and_receiver(
     const char *body, size_t content_length, ContentProvider content_provider,
     ContentProviderWithoutLength content_provider_without_length,
     const std::string &content_type, ContentReceiver content_receiver,
-    UploadProgress progress) {
+    UploadProgress upload_progress, DownloadProgress download_progress) {
   Request req;
   req.method = method;
   req.headers = headers;
   req.path = path;
-  req.upload_progress = std::move(progress);
+  req.upload_progress = std::move(upload_progress);
+  req.download_progress = std::move(download_progress);
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
@@ -19188,31 +19190,9 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const std::string &content_type,
                                ContentReceiver content_receiver,
                                DownloadProgress progress) {
-  Request req;
-  req.method = "POST";
-  req.path = path;
-  req.headers = headers;
-  req.download_progress = std::move(progress);
-  if (max_timeout_msec_ > 0) {
-    req.start_time_ = std::chrono::steady_clock::now();
-  }
-
-  auto error = Error::Success;
-
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  // Hold the request lock until the Result has read this request's TLS error
-  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
-#endif
-  auto res = send_with_content_provider_and_receiver(
-      req, body.data(), body.size(), nullptr, nullptr, content_type,
-      std::move(content_receiver), error);
-
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  return Result{std::move(res), error, std::move(req.headers), last_ssl_error_,
-                last_backend_error_};
-#else
-  return Result{std::move(res), error, std::move(req.headers)};
-#endif
+  return send_with_content_provider_and_receiver(
+      "POST", path, headers, body.data(), body.size(), nullptr, nullptr,
+      content_type, std::move(content_receiver), nullptr, std::move(progress));
 }
 
 inline Result ClientImpl::Put(const std::string &path) {
@@ -19391,31 +19371,9 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const std::string &content_type,
                               ContentReceiver content_receiver,
                               DownloadProgress progress) {
-  Request req;
-  req.method = "PUT";
-  req.path = path;
-  req.headers = headers;
-  req.download_progress = std::move(progress);
-  if (max_timeout_msec_ > 0) {
-    req.start_time_ = std::chrono::steady_clock::now();
-  }
-
-  auto error = Error::Success;
-
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  // Hold the request lock until the Result has read this request's TLS error
-  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
-#endif
-  auto res = send_with_content_provider_and_receiver(
-      req, body.data(), body.size(), nullptr, nullptr, content_type,
-      std::move(content_receiver), error);
-
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  return Result{std::move(res), error, std::move(req.headers), last_ssl_error_,
-                last_backend_error_};
-#else
-  return Result{std::move(res), error, std::move(req.headers)};
-#endif
+  return send_with_content_provider_and_receiver(
+      "PUT", path, headers, body.data(), body.size(), nullptr, nullptr,
+      content_type, std::move(content_receiver), nullptr, std::move(progress));
 }
 
 inline Result ClientImpl::Patch(const std::string &path) {
@@ -19596,31 +19554,9 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const std::string &content_type,
                                 ContentReceiver content_receiver,
                                 DownloadProgress progress) {
-  Request req;
-  req.method = "PATCH";
-  req.path = path;
-  req.headers = headers;
-  req.download_progress = std::move(progress);
-  if (max_timeout_msec_ > 0) {
-    req.start_time_ = std::chrono::steady_clock::now();
-  }
-
-  auto error = Error::Success;
-
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  // Hold the request lock until the Result has read this request's TLS error
-  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
-#endif
-  auto res = send_with_content_provider_and_receiver(
-      req, body.data(), body.size(), nullptr, nullptr, content_type,
-      std::move(content_receiver), error);
-
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  return Result{std::move(res), error, std::move(req.headers), last_ssl_error_,
-                last_backend_error_};
-#else
-  return Result{std::move(res), error, std::move(req.headers)};
-#endif
+  return send_with_content_provider_and_receiver(
+      "PATCH", path, headers, body.data(), body.size(), nullptr, nullptr,
+      content_type, std::move(content_receiver), nullptr, std::move(progress));
 }
 
 inline Result ClientImpl::Delete(const std::string &path,

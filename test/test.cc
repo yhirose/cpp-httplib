@@ -15043,6 +15043,22 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
   EXPECT_FALSE(smuggled);
 }
 
+static Result send_body_with_receiver(Client &cli, const std::string &method,
+                                      const std::string &body,
+                                      ContentReceiver receiver,
+                                      DownloadProgress progress) {
+  if (method == "POST") {
+    return cli.Post("/echo", Headers(), body, "text/plain", std::move(receiver),
+                    std::move(progress));
+  }
+  if (method == "PUT") {
+    return cli.Put("/echo", Headers(), body, "text/plain", std::move(receiver),
+                   std::move(progress));
+  }
+  return cli.Patch("/echo", Headers(), body, "text/plain", std::move(receiver),
+                   std::move(progress));
+}
+
 #if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
     defined(CPPHTTPLIB_ZSTD_SUPPORT)
 TEST(ClientRequestFramingTest, EmptyCompressedProvider) {
@@ -15127,47 +15143,22 @@ TEST(ClientRequestFramingTest, CompressedBodyWithContentReceiver) {
   cli.set_logger(
       [&](const Request &req, const Response &) { sent_body = req.body; });
 
-  using MethodCall = std::function<Result(const Headers &, const std::string &,
-                                          ContentReceiver, DownloadProgress)>;
-  std::vector<std::pair<const char *, MethodCall>> methods = {
-      {"POST",
-       [&](const Headers &h, const std::string &b, ContentReceiver r,
-           DownloadProgress p) {
-         return cli.Post("/echo", h, b, "text/plain", std::move(r),
-                         std::move(p));
-       }},
-      {"PUT",
-       [&](const Headers &h, const std::string &b, ContentReceiver r,
-           DownloadProgress p) {
-         return cli.Put("/echo", h, b, "text/plain", std::move(r),
-                        std::move(p));
-       }},
-      {"PATCH",
-       [&](const Headers &h, const std::string &b, ContentReceiver r,
-           DownloadProgress p) {
-         return cli.Patch("/echo", h, b, "text/plain", std::move(r),
-                          std::move(p));
-       }},
-  };
-
-  const Headers headers = {{"X-Test", "1"}};
-  for (const auto &entry : methods) {
+  for (auto method : {"POST", "PUT", "PATCH"}) {
     for (const auto &payload : {std::string(1024, 'a'), std::string()}) {
-      SCOPED_TRACE(std::string(entry.first) + ":" +
-                   std::to_string(payload.size()));
+      SCOPED_TRACE(std::string(method) + ":" + std::to_string(payload.size()));
       seen_encoding.clear();
       sent_body.clear();
       std::string received;
-      auto progress_called = false;
+      size_t progress_total = 0;
 
-      auto res = entry.second(
-          headers, payload,
+      auto res = send_body_with_receiver(
+          cli, method, payload,
           [&](const char *data, size_t len) {
             received.append(data, len);
             return true;
           },
-          [&](uint64_t, uint64_t) {
-            progress_called = true;
+          [&](size_t, size_t total) {
+            progress_total = total;
             return true;
           });
 
@@ -15178,10 +15169,11 @@ TEST(ClientRequestFramingTest, CompressedBodyWithContentReceiver) {
       EXPECT_FALSE(seen_encoding.empty());
       EXPECT_EQ(seen_encoding,
                 res.get_request_header_value("Content-Encoding"));
-      EXPECT_NE(payload, sent_body);
-      if (!payload.empty()) {
+      if (payload.empty()) {
+        EXPECT_FALSE(sent_body.empty());
+      } else {
         EXPECT_LT(sent_body.size(), payload.size());
-        EXPECT_TRUE(progress_called);
+        EXPECT_EQ(payload.size(), progress_total);
       }
     }
   }
@@ -15206,38 +15198,15 @@ TEST(ClientRequestFramingTest, NullContentReceiverBuffersBody) {
   svr.wait_until_ready();
 
   Client cli(HOST, port);
-  const Headers headers = {{"X-Test", "1"}};
 
-  using MethodCall = std::function<Result(const Headers &, const std::string &,
-                                          ContentReceiver, DownloadProgress)>;
-  std::vector<std::pair<const char *, MethodCall>> methods = {
-      {"POST",
-       [&](const Headers &h, const std::string &b, ContentReceiver r,
-           DownloadProgress p) {
-         return cli.Post("/echo", h, b, "text/plain", std::move(r),
-                         std::move(p));
-       }},
-      {"PUT",
-       [&](const Headers &h, const std::string &b, ContentReceiver r,
-           DownloadProgress p) {
-         return cli.Put("/echo", h, b, "text/plain", std::move(r),
-                        std::move(p));
-       }},
-      {"PATCH",
-       [&](const Headers &h, const std::string &b, ContentReceiver r,
-           DownloadProgress p) {
-         return cli.Patch("/echo", h, b, "text/plain", std::move(r),
-                          std::move(p));
-       }},
-  };
-
-  for (const auto &entry : methods) {
-    SCOPED_TRACE(entry.first);
+  for (auto method : {"POST", "PUT", "PATCH"}) {
+    SCOPED_TRACE(method);
     auto progress_called = false;
-    auto res = entry.second(headers, "hello", nullptr, [&](uint64_t, uint64_t) {
-      progress_called = true;
-      return true;
-    });
+    auto res = send_body_with_receiver(cli, method, "hello", nullptr,
+                                       [&](size_t, size_t) {
+                                         progress_called = true;
+                                         return true;
+                                       });
 
     ASSERT_TRUE(res) << to_string(res.error());
     EXPECT_EQ(StatusCode::OK_200, res->status);
