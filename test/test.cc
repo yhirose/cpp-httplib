@@ -3334,7 +3334,7 @@ TEST(CancelTest, NoCancel_Online) {
   cli.set_connection_timeout(std::chrono::seconds(5));
 
   auto res = retry_service_failures(
-      [&] { return cli.Get(path, [](uint64_t, uint64_t) { return true; }); });
+      [&] { return cli.Get(path, [](const Progress &) { return true; }); });
   SKIP_ON_SERVICE_FAILURE(res);
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ("abcdefghijklmnopqrstuvwxyzabcdef", res->body);
@@ -3342,9 +3342,8 @@ TEST(CancelTest, NoCancel_Online) {
 }
 
 TEST(CancelTest, WithCancelSmallPayload_Online) {
-  // Use /bytes with a large payload so that the DownloadProgress callback
-  // (which only fires for Content-Length responses) is invoked before the
-  // entire body is received, giving cancellation a chance to fire.
+  // Use /bytes with a large payload so that the progress handler is invoked
+  // before the entire body is received, giving cancellation a chance to fire.
   auto host = "httpbingo.org";
   auto path = std::string{"/bytes/524288"};
 
@@ -3357,7 +3356,7 @@ TEST(CancelTest, WithCancelSmallPayload_Online) {
 #endif
 
   auto res = retry_service_failures(
-      [&] { return cli.Get(path, [](uint64_t, uint64_t) { return false; }); });
+      [&] { return cli.Get(path, [](const Progress &) { return false; }); });
   SKIP_ON_SERVICE_FAILURE(res);
   cli.set_connection_timeout(std::chrono::seconds(5));
   ASSERT_TRUE(!res);
@@ -3379,8 +3378,7 @@ TEST(CancelTest, WithCancelLargePayload_Online) {
 
   auto res = retry_service_failures([&] {
     auto count = 0;
-    return cli.Get(path,
-                   [&count](uint64_t, uint64_t) { return (count++ == 0); });
+    return cli.Get(path, [&count](const Progress &) { return (count++ == 0); });
   });
   SKIP_ON_SERVICE_FAILURE(res);
   ASSERT_TRUE(!res);
@@ -3408,7 +3406,7 @@ TEST(CancelTest, NoCancelPost) {
 
   auto res =
       cli.Post("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-               "application/json", [](uint64_t, uint64_t) { return true; });
+               "application/json", [](const Progress &) { return true; });
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ("Hello World!", res->body);
   EXPECT_EQ(StatusCode::OK_200, res->status);
@@ -3435,7 +3433,7 @@ TEST(CancelTest, WithCancelSmallPayloadPost) {
 
   auto res =
       cli.Post("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-               "application/json", [](uint64_t, uint64_t) { return false; });
+               "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3463,7 +3461,7 @@ TEST(CancelTest, WithCancelLargePayloadPost) {
 
   auto res =
       cli.Post("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-               "application/json", [](uint64_t, uint64_t) { return false; });
+               "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3487,9 +3485,8 @@ TEST(CancelTest, NoCancelPut) {
   Client cli(HOST, PORT);
   cli.set_connection_timeout(std::chrono::seconds(5));
 
-  auto res =
-      cli.Put("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-              "application/json", [](uint64_t, uint64_t) { return true; });
+  auto res = cli.Put("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
+                     "application/json", [](const Progress &) { return true; });
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ("Hello World!", res->body);
   EXPECT_EQ(StatusCode::OK_200, res->status);
@@ -3516,7 +3513,7 @@ TEST(CancelTest, WithCancelSmallPayloadPut) {
 
   auto res =
       cli.Put("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-              "application/json", [](uint64_t, uint64_t) { return false; });
+              "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3544,7 +3541,7 @@ TEST(CancelTest, WithCancelLargePayloadPut) {
 
   auto res =
       cli.Put("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-              "application/json", [](uint64_t, uint64_t) { return false; });
+              "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3570,7 +3567,7 @@ TEST(CancelTest, NoCancelPatch) {
 
   auto res =
       cli.Patch("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-                "application/json", [](uint64_t, uint64_t) { return true; });
+                "application/json", [](const Progress &) { return true; });
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ("Hello World!", res->body);
   EXPECT_EQ(StatusCode::OK_200, res->status);
@@ -3597,7 +3594,7 @@ TEST(CancelTest, WithCancelSmallPayloadPatch) {
 
   auto res =
       cli.Patch("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-                "application/json", [](uint64_t, uint64_t) { return false; });
+                "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3625,7 +3622,7 @@ TEST(CancelTest, WithCancelLargePayloadPatch) {
 
   auto res =
       cli.Patch("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-                "application/json", [](uint64_t, uint64_t) { return false; });
+                "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3651,7 +3648,7 @@ TEST(CancelTest, NoCancelDelete) {
 
   auto res =
       cli.Delete("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-                 "application/json", [](uint64_t, uint64_t) { return true; });
+                 "application/json", [](const Progress &) { return true; });
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ("Hello World!", res->body);
   EXPECT_EQ(StatusCode::OK_200, res->status);
@@ -3678,7 +3675,7 @@ TEST(CancelTest, WithCancelSmallPayloadDelete) {
 
   auto res =
       cli.Delete("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-                 "application/json", [](uint64_t, uint64_t) { return false; });
+                 "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -3706,7 +3703,7 @@ TEST(CancelTest, WithCancelLargePayloadDelete) {
 
   auto res =
       cli.Delete("/", Headers(), JSON_DATA.data(), JSON_DATA.size(),
-                 "application/json", [](uint64_t, uint64_t) { return false; });
+                 "application/json", [](const Progress &) { return false; });
   ASSERT_TRUE(!res);
   EXPECT_EQ(Error::Canceled, res.error());
 }
@@ -10807,7 +10804,7 @@ void TestWithHeadersAndContentReceiver(
     ClientType &cli,
     std::function<Result(ClientType &, const std::string &, const Headers &,
                          const std::string &, const std::string &,
-                         ContentReceiver, DownloadProgress)>
+                         ContentReceiver, ProgressHandler)>
         request_func) {
   Headers headers;
   headers.emplace("X-Custom-Header", "test-value");
@@ -10835,7 +10832,7 @@ TEST_F(ServerTest, PostWithHeadersAndContentReceiver) {
   TestWithHeadersAndContentReceiver<ClientT>(
       cli_, [](ClientT &cli, const std::string &path, const Headers &headers,
                const std::string &body, const std::string &content_type,
-               ContentReceiver receiver, DownloadProgress progress) {
+               ContentReceiver receiver, ProgressHandler progress) {
         return cli.Post(path, headers, body, content_type, receiver, progress);
       });
 }
@@ -10849,7 +10846,7 @@ TEST_F(ServerTest, PutWithHeadersAndContentReceiver) {
   TestWithHeadersAndContentReceiver<ClientT>(
       cli_, [](ClientT &cli, const std::string &path, const Headers &headers,
                const std::string &body, const std::string &content_type,
-               ContentReceiver receiver, DownloadProgress progress) {
+               ContentReceiver receiver, ProgressHandler progress) {
         return cli.Put(path, headers, body, content_type, receiver, progress);
       });
 }
@@ -10863,7 +10860,7 @@ TEST_F(ServerTest, PatchWithHeadersAndContentReceiver) {
   TestWithHeadersAndContentReceiver<ClientT>(
       cli_, [](ClientT &cli, const std::string &path, const Headers &headers,
                const std::string &body, const std::string &content_type,
-               ContentReceiver receiver, DownloadProgress progress) {
+               ContentReceiver receiver, ProgressHandler progress) {
         return cli.Patch(path, headers, body, content_type, receiver, progress);
       });
 }
@@ -10873,7 +10870,7 @@ void TestWithHeadersAndContentReceiverWithProgress(
     ClientType &cli,
     std::function<Result(ClientType &, const std::string &, const Headers &,
                          const std::string &, const std::string &,
-                         ContentReceiver, DownloadProgress)>
+                         ContentReceiver, ProgressHandler)>
         request_func) {
   Headers headers;
   headers.emplace("X-Test-Header", "progress-test");
@@ -10887,7 +10884,7 @@ void TestWithHeadersAndContentReceiverWithProgress(
         received_body.append(data, data_length);
         return true;
       },
-      [&](uint64_t /*current*/, uint64_t /*total*/) {
+      [&](const Progress &) {
         progress_called = true;
         return true;
       });
@@ -10907,7 +10904,7 @@ TEST_F(ServerTest, PostWithHeadersAndContentReceiverWithProgress) {
   TestWithHeadersAndContentReceiverWithProgress<ClientT>(
       cli_, [](ClientT &cli, const std::string &path, const Headers &headers,
                const std::string &body, const std::string &content_type,
-               ContentReceiver receiver, DownloadProgress progress) {
+               ContentReceiver receiver, ProgressHandler progress) {
         return cli.Post(path, headers, body, content_type, receiver, progress);
       });
 }
@@ -10921,7 +10918,7 @@ TEST_F(ServerTest, PutWithHeadersAndContentReceiverWithProgress) {
   TestWithHeadersAndContentReceiverWithProgress<ClientT>(
       cli_, [](ClientT &cli, const std::string &path, const Headers &headers,
                const std::string &body, const std::string &content_type,
-               ContentReceiver receiver, DownloadProgress progress) {
+               ContentReceiver receiver, ProgressHandler progress) {
         return cli.Put(path, headers, body, content_type, receiver, progress);
       });
 }
@@ -10935,7 +10932,7 @@ TEST_F(ServerTest, PatchWithHeadersAndContentReceiverWithProgress) {
   TestWithHeadersAndContentReceiverWithProgress<ClientT>(
       cli_, [](ClientT &cli, const std::string &path, const Headers &headers,
                const std::string &body, const std::string &content_type,
-               ContentReceiver receiver, DownloadProgress progress) {
+               ContentReceiver receiver, ProgressHandler progress) {
         return cli.Patch(path, headers, body, content_type, receiver, progress);
       });
 }
@@ -13476,12 +13473,11 @@ void TestStringBodyUploadProgress(SetupHandler &&setup_handler,
   vector<uint64_t> progress_values;
   bool progress_called = false;
 
-  auto res =
-      client_call(cli, body, [&](uint64_t current, uint64_t /*total*/) -> bool {
-        progress_values.push_back(current);
-        progress_called = true;
-        return true;
-      });
+  auto res = client_call(cli, body, [&](const Progress &p) -> bool {
+    progress_values.push_back(p.uploaded);
+    progress_called = true;
+    return true;
+  });
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(200, res->status);
@@ -13495,7 +13491,7 @@ TEST(UploadProgressTest, PostStringBodyBasic) {
           res.set_content("received", "text/plain");
         });
       },
-      [](Client &cli, const string &body, UploadProgress progress_callback) {
+      [](Client &cli, const string &body, ProgressHandler progress_callback) {
         return cli.Post("/test", body, "text/plain", progress_callback);
       },
       "test data for upload progress");
@@ -13508,7 +13504,7 @@ TEST(UploadProgressTest, PutStringBodyBasic) {
           res.set_content("put received", "text/plain");
         });
       },
-      [](Client &cli, const string &body, UploadProgress progress_callback) {
+      [](Client &cli, const string &body, ProgressHandler progress_callback) {
         return cli.Put("/test", body, "text/plain", progress_callback);
       },
       "put test data for upload progress");
@@ -13521,7 +13517,7 @@ TEST(UploadProgressTest, PatchStringBodyBasic) {
           res.set_content("patch received", "text/plain");
         });
       },
-      [](Client &cli, const string &body, UploadProgress progress_callback) {
+      [](Client &cli, const string &body, ProgressHandler progress_callback) {
         return cli.Patch("/test", body, "text/plain", progress_callback);
       },
       "patch test data for upload progress");
@@ -13544,11 +13540,10 @@ void TestContentProviderUploadProgress(SetupHandler &&setup_handler,
   Client cli(HOST, PORT);
   vector<uint64_t> progress_values;
 
-  auto res =
-      client_call(cli, [&](uint64_t current, uint64_t /*total*/) -> bool {
-        progress_values.push_back(current);
-        return true;
-      });
+  auto res = client_call(cli, [&](const Progress &p) -> bool {
+    progress_values.push_back(p.uploaded);
+    return true;
+  });
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(200, res->status);
@@ -13562,7 +13557,7 @@ TEST(UploadProgressTest, PostContentProviderProgress) {
           res.set_content("provider received", "text/plain");
         });
       },
-      [](Client &cli, UploadProgress progress_callback) {
+      [](Client &cli, ProgressHandler progress_callback) {
         return cli.Post(
             "/test", 9,
             [](size_t /*offset*/, size_t /*length*/, DataSink &sink) -> bool {
@@ -13597,11 +13592,10 @@ void TestMultipartUploadProgress(SetupHandler &&setup_handler,
       {"file1", "file content data for upload progress", "test.txt",
        "text/plain"}};
 
-  auto res = client_call(cli, endpoint, items,
-                         [&](uint64_t current, uint64_t /*total*/) -> bool {
-                           progress_values.push_back(current);
-                           return true;
-                         });
+  auto res = client_call(cli, endpoint, items, [&](const Progress &p) -> bool {
+    progress_values.push_back(p.uploaded);
+    return true;
+  });
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(200, res->status);
@@ -13617,7 +13611,7 @@ TEST(UploadProgressTest, PostMultipartProgress) {
         });
       },
       [](Client &cli, const string &endpoint, const UploadFormDataItems &items,
-         UploadProgress progress_callback) {
+         ProgressHandler progress_callback) {
         return cli.Post(endpoint, items, progress_callback);
       },
       "/multipart");
@@ -13641,11 +13635,10 @@ void TestBasicDownloadProgress(SetupHandler &&setup_handler,
   Client cli(HOST, PORT);
   vector<uint64_t> progress_values;
 
-  auto res = client_call(cli, endpoint,
-                         [&](uint64_t current, uint64_t /*total*/) -> bool {
-                           progress_values.push_back(current);
-                           return true;
-                         });
+  auto res = client_call(cli, endpoint, [&](const Progress &p) -> bool {
+    progress_values.push_back(p.downloaded);
+    return true;
+  });
 
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
   EXPECT_EQ(200, res->status);
@@ -13662,7 +13655,7 @@ TEST(DownloadProgressTest, GetBasic) {
         });
       },
       [](Client &cli, const string &endpoint,
-         DownloadProgress progress_callback) {
+         ProgressHandler progress_callback) {
         return cli.Get(endpoint, progress_callback);
       },
       "/download", 1000u);
@@ -13694,8 +13687,8 @@ void TestContentReceiverDownloadProgress(SetupHandler &&setup_handler,
         received_body.append(data, data_length);
         return true;
       },
-      [&](uint64_t current, uint64_t /*total*/) -> bool {
-        progress_values.push_back(current);
+      [&](const Progress &p) -> bool {
+        progress_values.push_back(p.downloaded);
         return true;
       });
 
@@ -13716,10 +13709,267 @@ TEST(DownloadProgressTest, GetWithContentReceiver) {
                 });
       },
       [](Client &cli, const string &endpoint, ContentReceiver content_receiver,
-         DownloadProgress progress_callback) {
+         ProgressHandler progress_callback) {
         return cli.Get(endpoint, content_receiver, progress_callback);
       },
       "/download-receiver", 2000u);
+}
+
+class ProgressTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    svr_.Post("/echo", [](const Request &req, Response &res) {
+      res.set_content(req.body, "text/plain");
+    });
+    svr_.Get("/chunked", [](const Request & /*req*/, Response &res) {
+      res.set_chunked_content_provider(
+          "text/plain", [](size_t offset, DataSink &sink) {
+            if (offset < 3000) {
+              std::string chunk(1000, 'c');
+              sink.write(chunk.data(), chunk.size());
+            } else {
+              sink.done();
+            }
+            return true;
+          });
+    });
+    svr_.Get("/empty", [](const Request & /*req*/, Response &res) {
+      res.set_content("", "text/plain");
+    });
+    svr_.Post("/307", [](const Request & /*req*/, Response &res) {
+      res.set_redirect("/echo", StatusCode::TemporaryRedirect_307);
+    });
+    svr_.Post("/303", [](const Request & /*req*/, Response &res) {
+      res.set_redirect("/got", StatusCode::SeeOther_303);
+    });
+    svr_.Get("/got", [](const Request & /*req*/, Response &res) {
+      res.set_content("got", "text/plain");
+    });
+
+    port_ = svr_.bind_to_any_port(HOST);
+    t_ = std::thread([&] { svr_.listen_after_bind(); });
+    svr_.wait_until_ready();
+  }
+
+  void TearDown() override {
+    svr_.stop();
+    t_.join();
+  }
+
+  Server svr_;
+  std::thread t_;
+  int port_ = 0;
+};
+
+TEST_F(ProgressTest, ReportsUploadThenDownload) {
+  Client cli(HOST, port_);
+  const std::string body(5000, 'u');
+  auto provider = [&](size_t offset, size_t length, DataSink &sink) {
+    return sink.write(body.data() + offset, (std::min)(length, size_t(1000)));
+  };
+  auto provider_without_length = [&](size_t offset, DataSink &sink) {
+    if (offset < body.size()) { return sink.write(body.data() + offset, 1000); }
+    sink.done();
+    return true;
+  };
+
+  for (auto chunked : {false, true}) {
+    SCOPED_TRACE(chunked ? "without length" : "with length");
+    std::string received;
+    std::vector<Progress> seen;
+    auto receiver = [&](const char *data, size_t len) {
+      received.append(data, len);
+      return true;
+    };
+    auto handler = [&](const Progress &p) {
+      seen.push_back(p);
+      return true;
+    };
+
+    auto res = chunked ? cli.Post("/echo", Headers(), provider_without_length,
+                                  "text/plain", receiver, handler)
+                       : cli.Post("/echo", Headers(), body.size(), provider,
+                                  "text/plain", receiver, handler);
+
+    ASSERT_TRUE(res) << to_string(res.error());
+    EXPECT_EQ(body, received);
+    ASSERT_FALSE(seen.empty());
+    EXPECT_GT(seen.front().uploaded, 0u);
+    EXPECT_EQ(0u, seen.front().downloaded);
+    EXPECT_EQ(body.size(), seen.back().uploaded);
+    EXPECT_EQ(chunked ? 0u : body.size(), seen.back().upload_total);
+    EXPECT_EQ(body.size(), seen.back().downloaded);
+    EXPECT_EQ(body.size(), seen.back().download_total);
+  }
+}
+
+TEST_F(ProgressTest, CancelUploadReturnsAtOnce) {
+  Client cli(HOST, port_);
+  cli.set_read_timeout(std::chrono::seconds(2));
+  // Cancels while the body is sent, not once the response arrives.
+  auto cancel = [](const Progress &p) { return p.downloaded > 0; };
+  const std::string part(10, 'x');
+  // Neither provider checks what sink.write() returns.
+  auto provider = [&](size_t, size_t, DataSink &sink) {
+    sink.write(part.data(), part.size());
+    return true;
+  };
+  auto provider_without_length = [&](size_t offset, DataSink &sink) {
+    if (offset < 100) {
+      sink.write(part.data(), part.size());
+    } else {
+      sink.done();
+    }
+    return true;
+  };
+
+  std::vector<std::pair<const char *, std::function<Result()>>> calls = {
+      {"string body",
+       [&] {
+         return cli.Post("/echo", std::string(100, 'x'), "text/plain", cancel);
+       }},
+      {"provider",
+       [&] { return cli.Post("/echo", 100, provider, "text/plain", cancel); }},
+      {"provider without length", [&] {
+         return cli.Post("/echo", provider_without_length, "text/plain",
+                         cancel);
+       }}};
+
+  for (const auto &call : calls) {
+    SCOPED_TRACE(call.first);
+    auto start = std::chrono::steady_clock::now();
+    auto res = call.second();
+    EXPECT_EQ(Error::Canceled, res.error());
+    EXPECT_LT(std::chrono::steady_clock::now() - start,
+              std::chrono::seconds(1));
+  }
+}
+
+TEST_F(ProgressTest, ChunkedResponseHasNoTotal) {
+  Client cli(HOST, port_);
+  // A content receiver keeps Accept-Encoding off, so the body is not encoded.
+  auto receiver = [](const char *, size_t) { return true; };
+  std::vector<Progress> seen;
+  auto res = cli.Get("/chunked", receiver, [&](const Progress &p) {
+    seen.push_back(p);
+    return true;
+  });
+
+  ASSERT_TRUE(res) << to_string(res.error());
+  ASSERT_FALSE(seen.empty());
+  EXPECT_EQ(3000u, seen.back().downloaded);
+  for (const auto &p : seen) {
+    EXPECT_EQ(0u, p.download_total);
+  }
+
+  res = cli.Get("/chunked", receiver, [](const Progress &) { return false; });
+  EXPECT_EQ(Error::Canceled, res.error());
+}
+
+#if defined(CPPHTTPLIB_ZLIB_SUPPORT) || defined(CPPHTTPLIB_BROTLI_SUPPORT) ||  \
+    defined(CPPHTTPLIB_ZSTD_SUPPORT)
+TEST_F(ProgressTest, CountsEncodedBytes) {
+  Client cli(HOST, port_);
+  size_t downloaded = 0;
+  auto handler = [&](const Progress &p) {
+    downloaded = p.downloaded;
+    return true;
+  };
+
+  cli.set_decompress(false);
+  auto res = cli.Get("/chunked", handler);
+  ASSERT_TRUE(res) << to_string(res.error());
+  auto encoded_size = res->body.size();
+  ASSERT_LT(encoded_size, 3000u);
+  EXPECT_EQ(encoded_size, downloaded);
+
+  cli.set_decompress(true);
+  res = cli.Get("/chunked", handler);
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(3000u, res->body.size());
+  EXPECT_EQ(encoded_size, downloaded);
+}
+#endif
+
+TEST_F(ProgressTest, EachRedirectHopCountsFromZero) {
+  Client cli(HOST, port_);
+  cli.set_follow_location(true);
+  const std::string body(3000, 'r');
+  std::vector<Progress> seen;
+  auto handler = [&](const Progress &p) {
+    seen.push_back(p);
+    return true;
+  };
+
+  // 307 sends the body to both hops.
+  auto res = cli.Post("/307", body, "text/plain", handler);
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(body, res->body);
+  auto uploads =
+      std::count_if(seen.begin(), seen.end(), [&](const Progress &p) {
+        return p.downloaded == 0 && p.uploaded == body.size();
+      });
+  EXPECT_EQ(2, uploads);
+  ASSERT_FALSE(seen.empty());
+  EXPECT_EQ(body.size(), seen.back().uploaded);
+  EXPECT_GT(seen.back().downloaded, 0u);
+  EXPECT_EQ(seen.back().download_total, seen.back().downloaded);
+
+  // 303 turns the request into a GET without a body.
+  seen.clear();
+  res = cli.Post("/303", body, "text/plain", handler);
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ("got", res->body);
+  ASSERT_FALSE(seen.empty());
+  EXPECT_EQ(0u, seen.back().uploaded);
+  EXPECT_EQ(0u, seen.back().upload_total);
+  EXPECT_GT(seen.back().downloaded, 0u);
+  EXPECT_EQ(seen.back().download_total, seen.back().downloaded);
+}
+
+TEST_F(ProgressTest, EmptyBodyIsNotReported) {
+  Client cli(HOST, port_);
+  auto called = false;
+  auto res = cli.Get("/empty", [&](const Progress &) {
+    called = true;
+    return true;
+  });
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_FALSE(called);
+}
+
+// Only the progress handler's cancel skips reading the response: a provider
+// that gives up still gets the response the server sent early.
+TEST(ContentProviderCancelTest, StillReadsEarlyResponse) {
+  Server svr;
+  svr.Post("/", [](const Request &, Response &res, const ContentReader &) {
+    res.status = StatusCode::PayloadTooLarge_413;
+  });
+  auto port = svr.bind_to_any_port(HOST);
+  auto t = thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  Request req;
+  req.method = "POST";
+  req.path = "/";
+  req.set_header("Content-Type", "text/plain");
+  req.content_length_ = 512; // below the Expect: 100-continue threshold
+  req.content_provider_ = [](size_t, size_t, DataSink &) {
+    // Give the server time to answer the headers with 413.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    return false;
+  };
+
+  Response res;
+  auto error = Error::Success;
+  EXPECT_FALSE(cli.send(req, res, error));
+  EXPECT_EQ(Error::Canceled, error);
+  EXPECT_EQ(StatusCode::PayloadTooLarge_413, res.status);
 }
 
 TEST(StreamingTest, ChunkedZeroLengthWriteDoesNotEndTheBody) {
@@ -15064,7 +15314,7 @@ TEST(DataSinkTest, RequestProviderCannotWritePastTheLength) {
 static Result send_body_with_receiver(Client &cli, const std::string &method,
                                       const std::string &body,
                                       ContentReceiver receiver,
-                                      DownloadProgress progress) {
+                                      ProgressHandler progress) {
   if (method == "POST") {
     return cli.Post("/echo", Headers(), body, "text/plain", std::move(receiver),
                     std::move(progress));
@@ -15175,8 +15425,8 @@ TEST(ClientRequestFramingTest, CompressedBodyWithContentReceiver) {
             received.append(data, len);
             return true;
           },
-          [&](size_t, size_t total) {
-            progress_total = total;
+          [&](const Progress &p) {
+            progress_total = p.download_total;
             return true;
           });
 
@@ -15221,7 +15471,7 @@ TEST(ClientRequestFramingTest, NullContentReceiverBuffersBody) {
     SCOPED_TRACE(method);
     auto progress_called = false;
     auto res = send_body_with_receiver(cli, method, "hello", nullptr,
-                                       [&](size_t, size_t) {
+                                       [&](const Progress &) {
                                          progress_called = true;
                                          return true;
                                        });
@@ -22570,7 +22820,7 @@ TEST(RedirectTest, NoLocationIsReturned) {
         body.append(data, data_length);
         return true;
       },
-      [&](size_t, size_t) {
+      [&](const Progress &) {
         progress_called = true;
         return true;
       });
@@ -26791,7 +27041,7 @@ TEST(ClientErrorLoggerTest, CancelIsLoggedOnce) {
   EXPECT_EQ(expected, log);
 
   log.clear();
-  cli.Get("/big", [](size_t, size_t) { return false; });
+  cli.Get("/big", [](const Progress &) { return false; });
   EXPECT_EQ(expected, log);
 }
 

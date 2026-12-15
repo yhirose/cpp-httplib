@@ -1467,8 +1467,23 @@ using Params =
     detail::insertion_ordered_multimap<std::string, std::equal_to<std::string>>;
 using Match = std::smatch;
 
-using DownloadProgress = std::function<bool(size_t current, size_t total)>;
-using UploadProgress = std::function<bool(size_t current, size_t total)>;
+// Bytes of the request and response bodies as they cross the wire (before
+// decompression). A total is 0 when it is not known.
+struct Progress {
+  size_t uploaded = 0;
+  size_t upload_total = 0;
+  size_t downloaded = 0;
+  size_t download_total = 0;
+};
+
+// Return false to cancel the request.
+using ProgressHandler = std::function<bool(const Progress &progress)>;
+
+namespace detail {
+
+using BodyProgress = std::function<bool(size_t current, size_t total)>;
+
+} // namespace detail
 
 /*
  * detail: type-erased storage used by UserData.
@@ -1882,8 +1897,7 @@ struct Request {
   std::vector<std::string> accept_content_types;
   ResponseHandler response_handler;
   ContentReceiverWithProgress content_receiver;
-  DownloadProgress download_progress;
-  UploadProgress upload_progress;
+  ProgressHandler progress_handler;
 
   bool has_header(const std::string &key) const;
   std::string get_header_value(const std::string &key, const char *def = "",
@@ -2896,94 +2910,94 @@ public:
   };
 
   // clang-format off
-  Result Get(const std::string &path, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, ResponseHandler response_handler, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Headers &headers, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Headers &headers, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, const Headers &headers, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, const Headers &headers, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Get(const std::string &path, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, ResponseHandler response_handler, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Headers &headers, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, const Headers &headers, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
   Result Head(const std::string &path);
   Result Head(const std::string &path, const Headers &headers);
 
   Result Post(const std::string &path);
-  Result Post(const std::string &path, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Post(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Post(const std::string &path, const Params &params);
-  Result Post(const std::string &path, const UploadFormDataItems &items, UploadProgress progress = nullptr);
+  Result Post(const std::string &path, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
   Result Post(const std::string &path, const Headers &headers);
-  Result Post(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Post(const std::string &path, const Headers &headers, const Params &params);
-  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
   Result Put(const std::string &path);
-  Result Put(const std::string &path, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Put(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Put(const std::string &path, const Params &params);
-  Result Put(const std::string &path, const UploadFormDataItems &items, UploadProgress progress = nullptr);
+  Result Put(const std::string &path, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
   Result Put(const std::string &path, const Headers &headers);
-  Result Put(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Put(const std::string &path, const Headers &headers, const Params &params);
-  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
   Result Patch(const std::string &path);
-  Result Patch(const std::string &path, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Patch(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Patch(const std::string &path, const Params &params);
-  Result Patch(const std::string &path, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Patch(const std::string &path, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Patch(const std::string &path, const Headers &headers, const Params &params);
-  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
-  Result Delete(const std::string &path, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const char *body, size_t content_length, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const std::string &body, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Params &params, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, const Params &params, DownloadProgress progress = nullptr);
+  Result Delete(const std::string &path, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Params &params, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, const Params &params, ProgressHandler progress = nullptr);
 
   Result Options(const std::string &path);
   Result Options(const std::string &path, const Headers &headers);
@@ -3124,6 +3138,7 @@ protected:
                        bool close_connection, Error &error);
 
   bool write_content_with_provider(Stream &strm, const Request &req,
+                                   const detail::BodyProgress &progress,
                                    Error &error) const;
 
   void output_log(const Request &req, const Response &res) const;
@@ -3230,8 +3245,10 @@ private:
   bool read_response_line(Stream &strm, const Request &req, Response &res,
                           bool skip_100_continue = true) const;
   bool write_request(Stream &strm, Request &req, bool close_connection,
-                     Error &error, bool skip_body, bool &rejected_locally);
-  bool write_request_body(Stream &strm, Request &req, Error &error);
+                     const detail::BodyProgress &progress, Error &error,
+                     bool skip_body, bool &rejected_locally);
+  bool write_request_body(Stream &strm, Request &req,
+                          const detail::BodyProgress &progress, Error &error);
   void prepare_default_headers(Request &r, bool for_stream,
                                const std::string &ct);
   bool redirect(Request &req, Response &res, Error &error);
@@ -3254,8 +3271,7 @@ private:
       ContentProvider content_provider,
       ContentProviderWithoutLength content_provider_without_length,
       const std::string &content_type, ContentReceiver content_receiver,
-      UploadProgress upload_progress,
-      DownloadProgress download_progress = nullptr);
+      ProgressHandler progress);
   ContentProviderWithoutLength get_multipart_content_provider(
       const std::string &boundary, const UploadFormDataItems &items,
       const FormDataProviderItems &provider_items) const;
@@ -3341,94 +3357,94 @@ public:
   bool is_valid() const;
 
   // clang-format off
-  Result Get(const std::string &path, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, ResponseHandler response_handler, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Headers &headers, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Headers &headers, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, const Headers &headers, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, const Headers &headers, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Get(const std::string &path, const Params &params, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Get(const std::string &path, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, ResponseHandler response_handler, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Headers &headers, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, const Headers &headers, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Get(const std::string &path, const Params &params, const Headers &headers, ResponseHandler response_handler, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
   Result Head(const std::string &path);
   Result Head(const std::string &path, const Headers &headers);
 
   Result Post(const std::string &path);
-  Result Post(const std::string &path, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Post(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Post(const std::string &path, const Params &params);
-  Result Post(const std::string &path, const UploadFormDataItems &items, UploadProgress progress = nullptr);
+  Result Post(const std::string &path, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
   Result Post(const std::string &path, const Headers &headers);
-  Result Post(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Post(const std::string &path, const Headers &headers, const Params &params);
-  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, UploadProgress progress = nullptr);
-  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, ProgressHandler progress = nullptr);
+  Result Post(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
   Result Put(const std::string &path);
-  Result Put(const std::string &path, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Put(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Put(const std::string &path, const Params &params);
-  Result Put(const std::string &path, const UploadFormDataItems &items, UploadProgress progress = nullptr);
+  Result Put(const std::string &path, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
   Result Put(const std::string &path, const Headers &headers);
-  Result Put(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Put(const std::string &path, const Headers &headers, const Params &params);
-  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, UploadProgress progress = nullptr);
-  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, ProgressHandler progress = nullptr);
+  Result Put(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
   Result Patch(const std::string &path);
-  Result Patch(const std::string &path, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Patch(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Patch(const std::string &path, const Params &params);
-  Result Patch(const std::string &path, const UploadFormDataItems &items, UploadProgress progress = nullptr);
+  Result Patch(const std::string &path, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
   Result Patch(const std::string &path, const Headers &headers);
-  Result Patch(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, UploadProgress progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, size_t content_length, ContentProvider content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, ContentProviderWithoutLength content_provider, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
   Result Patch(const std::string &path, const Headers &headers, const Params &params);
-  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, UploadProgress progress = nullptr);
-  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, DownloadProgress progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const std::string &boundary, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const UploadFormDataItems &items, const FormDataProviderItems &provider_items, ProgressHandler progress = nullptr);
+  Result Patch(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ContentReceiver content_receiver, ProgressHandler progress = nullptr);
 
-  Result Delete(const std::string &path, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const char *body, size_t content_length, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const std::string &body, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Params &params, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, DownloadProgress progress = nullptr);
-  Result Delete(const std::string &path, const Headers &headers, const Params &params, DownloadProgress progress = nullptr);
+  Result Delete(const std::string &path, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Params &params, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, const char *body, size_t content_length, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, const std::string &body, const std::string &content_type, ProgressHandler progress = nullptr);
+  Result Delete(const std::string &path, const Headers &headers, const Params &params, ProgressHandler progress = nullptr);
 
   Result Options(const std::string &path);
   Result Options(const std::string &path, const Headers &headers);
@@ -9685,8 +9701,7 @@ enum class ReadContentResult {
 };
 
 inline ReadContentResult read_content_with_length(
-    Stream &strm, size_t len, DownloadProgress progress,
-    ContentReceiverWithProgress out,
+    Stream &strm, size_t len, ContentReceiverWithProgress out,
     size_t payload_max_length = (std::numeric_limits<size_t>::max)()) {
   char buf[CPPHTTPLIB_RECV_BUFSIZ];
 
@@ -9716,10 +9731,6 @@ inline ReadContentResult read_content_with_length(
       return ReadContentResult::Error;
     }
     r += static_cast<size_t>(n);
-
-    if (progress) {
-      if (!progress(r, len)) { return ReadContentResult::Error; }
-    }
   }
 
   return ReadContentResult::Success;
@@ -9901,12 +9912,26 @@ bool prepare_content_receiver(T &x, int &status,
 
 template <typename T>
 bool read_content(Stream &strm, T &x, size_t payload_max_length, int &status,
-                  DownloadProgress progress,
-                  ContentReceiverWithProgress receiver, bool decompress) {
+                  BodyProgress progress, ContentReceiverWithProgress receiver,
+                  bool decompress) {
   bool exceed_payload_max_length = false;
   return prepare_content_receiver(
       x, status, std::move(receiver), decompress, payload_max_length,
-      exceed_payload_max_length, [&](const ContentReceiverWithProgress &out) {
+      exceed_payload_max_length,
+      [&](const ContentReceiverWithProgress &receive) {
+        // Count the body as it arrives, before it is decoded.
+        auto total = size_t{0};
+        auto current = size_t{0};
+        ContentReceiverWithProgress counted;
+        if (progress) {
+          counted = [&](const char *buf, size_t n, size_t off, size_t len) {
+            if (!receive(buf, n, off, len)) { return false; }
+            current += n;
+            return progress(current, total);
+          };
+        }
+        const auto &out = progress ? counted : receive;
+
         auto ret = true;
         // Note: exceed_payload_max_length may also be set by the decompressor
         // wrapper in prepare_content_receiver when the decompressed payload
@@ -9942,8 +9967,9 @@ bool read_content(Stream &strm, T &x, size_t payload_max_length, int &status,
           if (is_invalid_value) {
             ret = false;
           } else if (len > 0) {
-            auto result = read_content_with_length(
-                strm, len, std::move(progress), out, payload_max_length);
+            total = static_cast<size_t>(len);
+            auto result =
+                read_content_with_length(strm, len, out, payload_max_length);
             ret = (result == ReadContentResult::Success);
             if (result == ReadContentResult::PayloadTooLarge) {
               exceed_payload_max_length = true;
@@ -10013,15 +10039,15 @@ inline bool write_data(Stream &strm, const char *d, size_t l) {
 }
 
 template <typename T>
-inline bool write_content_with_progress(Stream &strm,
-                                        const ContentProvider &content_provider,
-                                        size_t offset, size_t length,
-                                        T is_shutting_down,
-                                        const UploadProgress &upload_progress,
-                                        Error &error) {
+inline bool
+write_content_with_progress(Stream &strm,
+                            const ContentProvider &content_provider,
+                            size_t offset, size_t length, T is_shutting_down,
+                            const BodyProgress &progress, Error &error) {
   size_t end_offset = offset + length;
   size_t start_offset = offset;
   auto ok = true;
+  auto canceled = false;
   auto finished = false;
   DataSink data_sink;
 
@@ -10036,12 +10062,9 @@ inline bool write_content_with_progress(Stream &strm,
       if (write_data(strm, d, l)) {
         offset += l;
 
-        if (upload_progress && length > 0) {
-          size_t current_written = offset - start_offset;
-          if (!upload_progress(current_written, length)) {
-            ok = false;
-            return false;
-          }
+        if (progress && l > 0 && !progress(offset - start_offset, length)) {
+          ok = false;
+          canceled = true;
         }
       } else {
         ok = false;
@@ -10067,7 +10090,7 @@ inline bool write_content_with_progress(Stream &strm,
       error = Error::Canceled;
       return false;
     } else if (!ok) {
-      error = Error::Write;
+      error = canceled ? Error::Canceled : Error::Write;
       return false;
     }
 
@@ -10211,13 +10234,37 @@ inline void set_file_content_provider(Response &res,
 }
 
 template <typename T, typename U>
-inline bool
-write_content_chunked(Stream &strm, const ContentProvider &content_provider,
-                      const T &is_shutting_down, U &compressor, Error &error) {
-  size_t offset = 0;
+inline bool write_content_chunked(Stream &strm,
+                                  const ContentProvider &content_provider,
+                                  const T &is_shutting_down, U &compressor,
+                                  const BodyProgress &progress, Error &error) {
+  auto offset = size_t{0};
+  auto written = size_t{0};
   auto data_available = true;
   auto ok = true;
+  auto canceled = false;
   DataSink data_sink;
+
+  auto write_chunk = [&](const char *d, size_t l, bool last) {
+    std::string payload;
+    if (!compressor.compress(d, l, last,
+                             [&](const char *data, size_t data_len) {
+                               payload.append(data, data_len);
+                               return true;
+                             })) {
+      return false;
+    }
+    if (payload.empty()) { return true; }
+    // Emit chunked response header and footer for each chunk
+    auto chunk = from_i_to_hex(payload.size()) + "\r\n" + payload + "\r\n";
+    if (!write_data(strm, chunk.data(), chunk.size())) { return false; }
+    written += payload.size();
+    if (progress && !progress(written, 0)) {
+      canceled = true;
+      return false;
+    }
+    return true;
+  };
 
   data_sink.write = [&](const char *d, size_t l) -> bool {
     // Only done()/done_with_trailer() end a chunked body. A pass with nothing
@@ -10225,22 +10272,7 @@ write_content_chunked(Stream &strm, const ContentProvider &content_provider,
     // zero-length chunk is the terminator, so it must not be emitted here.
     if (ok && l > 0) {
       offset += l;
-
-      std::string payload;
-      if (compressor.compress(d, l, false,
-                              [&](const char *data, size_t data_len) {
-                                payload.append(data, data_len);
-                                return true;
-                              })) {
-        if (!payload.empty()) {
-          // Emit chunked response header and footer for each chunk
-          auto chunk =
-              from_i_to_hex(payload.size()) + "\r\n" + payload + "\r\n";
-          if (!write_data(strm, chunk.data(), chunk.size())) { ok = false; }
-        }
-      } else {
-        ok = false;
-      }
+      if (!write_chunk(d, l, false)) { ok = false; }
     }
     return ok;
   };
@@ -10252,23 +10284,9 @@ write_content_chunked(Stream &strm, const ContentProvider &content_provider,
 
     data_available = false;
 
-    std::string payload;
-    if (!compressor.compress(nullptr, 0, true,
-                             [&](const char *data, size_t data_len) {
-                               payload.append(data, data_len);
-                               return true;
-                             })) {
+    if (!write_chunk(nullptr, 0, true)) {
       ok = false;
       return;
-    }
-
-    if (!payload.empty()) {
-      // Emit chunked response header and footer for each chunk
-      auto chunk = from_i_to_hex(payload.size()) + "\r\n" + payload + "\r\n";
-      if (!write_data(strm, chunk.data(), chunk.size())) {
-        ok = false;
-        return;
-      }
     }
 
     constexpr const char done_marker[] = "0\r\n";
@@ -10305,7 +10323,7 @@ write_content_chunked(Stream &strm, const ContentProvider &content_provider,
       error = Error::Canceled;
       return false;
     } else if (!ok) {
-      error = Error::Write;
+      error = canceled ? Error::Canceled : Error::Write;
       return false;
     }
   }
@@ -10325,7 +10343,7 @@ inline bool write_content_chunked(Stream &strm,
                                   const T &is_shutting_down, U &compressor) {
   auto error = Error::Success;
   return write_content_chunked(strm, content_provider, is_shutting_down,
-                               compressor, error);
+                               compressor, nullptr, error);
 }
 
 template <typename T>
@@ -18282,9 +18300,10 @@ inline void ClientImpl::setup_redirect_client(ClientType &client) {
   // Each new client should generate its own headers based on its target host
 }
 
-inline bool ClientImpl::write_content_with_provider(Stream &strm,
-                                                    const Request &req,
-                                                    Error &error) const {
+inline bool
+ClientImpl::write_content_with_provider(Stream &strm, const Request &req,
+                                        const detail::BodyProgress &progress,
+                                        Error &error) const {
   auto is_shutting_down = []() { return false; };
 
   if (req.is_chunked_content_provider_) {
@@ -18295,11 +18314,12 @@ inline bool ClientImpl::write_content_with_provider(Stream &strm,
     }
 
     return detail::write_content_chunked(strm, req.content_provider_,
-                                         is_shutting_down, *compressor, error);
+                                         is_shutting_down, *compressor,
+                                         progress, error);
   } else {
     return detail::write_content_with_progress(
         strm, req.content_provider_, 0, req.content_length_, is_shutting_down,
-        req.upload_progress, error);
+        progress, error);
   }
 }
 
@@ -18335,8 +18355,10 @@ inline void ClientImpl::add_credential_headers(Request &req) {
 }
 
 inline bool ClientImpl::write_request(Stream &strm, Request &req,
-                                      bool close_connection, Error &error,
-                                      bool skip_body, bool &rejected_locally) {
+                                      bool close_connection,
+                                      const detail::BodyProgress &progress,
+                                      Error &error, bool skip_body,
+                                      bool &rejected_locally) {
   rejected_locally = false;
 
   // Prepare additional headers
@@ -18438,16 +18460,17 @@ inline bool ClientImpl::write_request(Stream &strm, Request &req,
   // Body
   if (skip_body) { return true; }
 
-  return write_request_body(strm, req, error);
+  return write_request_body(strm, req, progress, error);
 }
 
 inline bool ClientImpl::write_request_body(Stream &strm, Request &req,
+                                           const detail::BodyProgress &progress,
                                            Error &error) {
   if (req.body.empty()) {
-    return write_content_with_provider(strm, req, error);
+    return write_content_with_provider(strm, req, progress, error);
   }
 
-  if (req.upload_progress) {
+  if (progress) {
     auto body_size = req.body.size();
     size_t written = 0;
     auto data = req.body.data();
@@ -18460,7 +18483,7 @@ inline bool ClientImpl::write_request_body(Stream &strm, Request &req,
       }
       written += to_write;
 
-      if (!req.upload_progress(written, body_size)) {
+      if (!progress(written, body_size)) {
         error = Error::Canceled;
         return false;
       }
@@ -18585,13 +18608,12 @@ inline Result ClientImpl::send_with_content_provider_and_receiver(
     const char *body, size_t content_length, ContentProvider content_provider,
     ContentProviderWithoutLength content_provider_without_length,
     const std::string &content_type, ContentReceiver content_receiver,
-    UploadProgress upload_progress, DownloadProgress download_progress) {
+    ProgressHandler progress) {
   Request req;
   req.method = method;
   req.headers = headers;
   req.path = path;
-  req.upload_progress = std::move(upload_progress);
-  req.download_progress = std::move(download_progress);
+  req.progress_handler = std::move(progress);
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
@@ -18646,17 +18668,38 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
   auto expect_100_continue =
       detail::has_header_token(req.headers, "Expect", "100-continue");
 
+  // One Progress for the whole exchange, so the upload numbers stay in place
+  // while the response is read.
+  Progress progress;
+  auto canceled = false;
+  auto report_progress = [&]() {
+    if (req.progress_handler(progress)) { return true; }
+    canceled = true;
+    error = Error::Canceled;
+    return false;
+  };
+
+  detail::BodyProgress upload_progress;
+  if (req.progress_handler) {
+    upload_progress = [&](size_t current, size_t total) {
+      progress.uploaded = current;
+      progress.upload_total = total;
+      return report_progress();
+    };
+  }
+
   // Send request (skip body if using Expect: 100-continue)
   auto rejected_locally = false;
   auto write_request_success =
-      write_request(strm, req, close_connection, error, expect_100_continue,
-                    rejected_locally);
+      write_request(strm, req, close_connection, upload_progress, error,
+                    expect_100_continue, rejected_locally);
 
   // A failed write normally still reads the response below, since the server
   // may have answered early (e.g. 413/414) and closed while the body was being
   // sent. A request rejected before any byte reached the socket gets no such
-  // response, and waiting for one would block until the read timeout.
-  if (rejected_locally) { return false; }
+  // response, and waiting for one would block until the read timeout. Neither
+  // does a request the progress handler canceled while its body was being sent.
+  if (rejected_locally || canceled) { return false; }
 
 #ifdef CPPHTTPLIB_SSL_ENABLED
   if (is_ssl() && !expect_100_continue) {
@@ -18692,7 +18735,9 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
     if (!status_line_read) {
       // No interim response within the timeout: send the body and handle the
       // response as usual.
-      if (!write_request_body(strm, req, error)) { return false; }
+      if (!write_request_body(strm, req, upload_progress, error)) {
+        return false;
+      }
       expect_100_continue = false; // Switch to normal response handling
     }
   }
@@ -18713,7 +18758,9 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
   if (expect_100_continue) {
     if (res.status == StatusCode::Continue_100) {
       // Server accepted, send the body
-      if (!write_request_body(strm, req, error)) { return false; }
+      if (!write_request_body(strm, req, upload_progress, error)) {
+        return false;
+      }
 
       // Read the actual response
       res.headers.clear();
@@ -18782,12 +18829,15 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
                     return true;
                   });
 
-    auto progress = [&](size_t current, size_t total) {
-      if (!req.download_progress || redirect) { return true; }
-      auto ret = req.download_progress(current, total);
-      if (!ret) { error = Error::Canceled; }
-      return ret;
-    };
+    // A redirect's body is not the response the caller asked for.
+    detail::BodyProgress download_progress;
+    if (req.progress_handler && !redirect) {
+      download_progress = [&](size_t current, size_t total) {
+        progress.downloaded = current;
+        progress.download_total = total;
+        return report_progress();
+      };
+    }
 
     if (res.has_header("Content-Length")) {
       if (!req.content_receiver) {
@@ -18814,7 +18864,7 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
                             ? (std::numeric_limits<size_t>::max)()
                             : payload_max_length_;
       if (!detail::read_content(strm, res, max_length, content_status,
-                                std::move(progress), std::move(out),
+                                std::move(download_progress), std::move(out),
                                 decompress_)) {
         if (error != Error::Canceled) {
           // Tell the caller apart from a plain read failure when the body was
@@ -18903,18 +18953,18 @@ inline bool ClientImpl::process_socket(
 inline bool ClientImpl::is_ssl() const { return false; }
 
 inline Result ClientImpl::Get(const std::string &path,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return Get(path, Headers(), std::move(progress));
 }
 
 inline Result ClientImpl::Get(const std::string &path, const Params &params,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return Get(path, params, Headers(), std::move(progress));
 }
 
 inline Result ClientImpl::Get(const std::string &path, const Params &params,
                               const Headers &headers,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   if (params.empty()) { return Get(path, headers); }
 
   std::string path_with_query = append_query_params(path, params);
@@ -18922,12 +18972,12 @@ inline Result ClientImpl::Get(const std::string &path, const Params &params,
 }
 
 inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   Request req;
   req.method = "GET";
   req.path = path;
   req.headers = headers;
-  req.download_progress = std::move(progress);
+  req.progress_handler = std::move(progress);
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
@@ -18937,14 +18987,14 @@ inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
 
 inline Result ClientImpl::Get(const std::string &path,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return Get(path, Headers(), nullptr, std::move(content_receiver),
              std::move(progress));
 }
 
 inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return Get(path, headers, nullptr, std::move(content_receiver),
              std::move(progress));
 }
@@ -18952,7 +19002,7 @@ inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Get(const std::string &path,
                               ResponseHandler response_handler,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return Get(path, Headers(), std::move(response_handler),
              std::move(content_receiver), std::move(progress));
 }
@@ -18960,7 +19010,7 @@ inline Result ClientImpl::Get(const std::string &path,
 inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
                               ResponseHandler response_handler,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   Request req;
   req.method = "GET";
   req.path = path;
@@ -18971,7 +19021,7 @@ inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
                          size_t /*offset*/, size_t /*total_length*/) {
         return content_receiver(data, data_length);
       };
-  req.download_progress = std::move(progress);
+  req.progress_handler = std::move(progress);
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
@@ -18982,7 +19032,7 @@ inline Result ClientImpl::Get(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Get(const std::string &path, const Params &params,
                               const Headers &headers,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return Get(path, params, headers, nullptr, std::move(content_receiver),
              std::move(progress));
 }
@@ -18991,7 +19041,7 @@ inline Result ClientImpl::Get(const std::string &path, const Params &params,
                               const Headers &headers,
                               ResponseHandler response_handler,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   if (params.empty()) {
     return Get(path, headers, std::move(response_handler),
                std::move(content_receiver), std::move(progress));
@@ -19031,13 +19081,13 @@ inline Result ClientImpl::Post(const std::string &path,
 inline Result ClientImpl::Post(const std::string &path, const char *body,
                                size_t content_length,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), body, content_length, content_type, progress);
 }
 
 inline Result ClientImpl::Post(const std::string &path, const std::string &body,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), body, content_type, progress);
 }
 
@@ -19048,7 +19098,7 @@ inline Result ClientImpl::Post(const std::string &path, const Params &params) {
 inline Result ClientImpl::Post(const std::string &path, size_t content_length,
                                ContentProvider content_provider,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), content_length, std::move(content_provider),
               content_type, progress);
 }
@@ -19057,7 +19107,7 @@ inline Result ClientImpl::Post(const std::string &path, size_t content_length,
                                ContentProvider content_provider,
                                const std::string &content_type,
                                ContentReceiver content_receiver,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), content_length, std::move(content_provider),
               content_type, std::move(content_receiver), progress);
 }
@@ -19065,7 +19115,7 @@ inline Result ClientImpl::Post(const std::string &path, size_t content_length,
 inline Result ClientImpl::Post(const std::string &path,
                                ContentProviderWithoutLength content_provider,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), std::move(content_provider), content_type,
               progress);
 }
@@ -19074,7 +19124,7 @@ inline Result ClientImpl::Post(const std::string &path,
                                ContentProviderWithoutLength content_provider,
                                const std::string &content_type,
                                ContentReceiver content_receiver,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), std::move(content_provider), content_type,
               std::move(content_receiver), progress);
 }
@@ -19087,13 +19137,13 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
 
 inline Result ClientImpl::Post(const std::string &path,
                                const UploadFormDataItems &items,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return Post(path, Headers(), items, progress);
 }
 
 inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const UploadFormDataItems &items,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   const auto &boundary = detail::make_multipart_data_boundary();
   const auto &content_type =
       detail::serialize_multipart_formdata_get_content_type(boundary);
@@ -19106,7 +19156,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const UploadFormDataItems &items,
                                const std::string &boundary,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   if (!detail::is_multipart_boundary_chars_valid(boundary)) {
     return Result{nullptr, Error::UnsupportedMultipartBoundaryChars};
   }
@@ -19122,7 +19172,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const char *body, size_t content_length,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, body, content_length, nullptr, nullptr,
       content_type, nullptr, progress);
@@ -19131,7 +19181,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const std::string &body,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, body.data(), body.size(), nullptr, nullptr,
       content_type, nullptr, progress);
@@ -19141,7 +19191,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                size_t content_length,
                                ContentProvider content_provider,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, nullptr, content_length,
       std::move(content_provider), nullptr, content_type, nullptr, progress);
@@ -19152,7 +19202,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                ContentProvider content_provider,
                                const std::string &content_type,
                                ContentReceiver content_receiver,
-                               DownloadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, nullptr, content_length,
       std::move(content_provider), nullptr, content_type,
@@ -19162,7 +19212,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                ContentProviderWithoutLength content_provider,
                                const std::string &content_type,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, nullptr, 0, nullptr, std::move(content_provider),
       content_type, nullptr, progress);
@@ -19172,7 +19222,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                ContentProviderWithoutLength content_provider,
                                const std::string &content_type,
                                ContentReceiver content_receiver,
-                               DownloadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, nullptr, 0, nullptr, std::move(content_provider),
       content_type, std::move(content_receiver), std::move(progress));
@@ -19181,7 +19231,7 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const UploadFormDataItems &items,
                                const FormDataProviderItems &provider_items,
-                               UploadProgress progress) {
+                               ProgressHandler progress) {
   const auto &boundary = detail::make_multipart_data_boundary();
   const auto &content_type =
       detail::serialize_multipart_formdata_get_content_type(boundary);
@@ -19195,10 +19245,10 @@ inline Result ClientImpl::Post(const std::string &path, const Headers &headers,
                                const std::string &body,
                                const std::string &content_type,
                                ContentReceiver content_receiver,
-                               DownloadProgress progress) {
+                               ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "POST", path, headers, body.data(), body.size(), nullptr, nullptr,
-      content_type, std::move(content_receiver), nullptr, std::move(progress));
+      content_type, std::move(content_receiver), std::move(progress));
 }
 
 inline Result ClientImpl::Put(const std::string &path) {
@@ -19212,13 +19262,13 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers) {
 inline Result ClientImpl::Put(const std::string &path, const char *body,
                               size_t content_length,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), body, content_length, content_type, progress);
 }
 
 inline Result ClientImpl::Put(const std::string &path, const std::string &body,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), body, content_type, progress);
 }
 
@@ -19229,7 +19279,7 @@ inline Result ClientImpl::Put(const std::string &path, const Params &params) {
 inline Result ClientImpl::Put(const std::string &path, size_t content_length,
                               ContentProvider content_provider,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), content_length, std::move(content_provider),
              content_type, progress);
 }
@@ -19238,7 +19288,7 @@ inline Result ClientImpl::Put(const std::string &path, size_t content_length,
                               ContentProvider content_provider,
                               const std::string &content_type,
                               ContentReceiver content_receiver,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), content_length, std::move(content_provider),
              content_type, std::move(content_receiver), progress);
 }
@@ -19246,7 +19296,7 @@ inline Result ClientImpl::Put(const std::string &path, size_t content_length,
 inline Result ClientImpl::Put(const std::string &path,
                               ContentProviderWithoutLength content_provider,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), std::move(content_provider), content_type,
              progress);
 }
@@ -19255,7 +19305,7 @@ inline Result ClientImpl::Put(const std::string &path,
                               ContentProviderWithoutLength content_provider,
                               const std::string &content_type,
                               ContentReceiver content_receiver,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), std::move(content_provider), content_type,
              std::move(content_receiver), progress);
 }
@@ -19268,13 +19318,13 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
 
 inline Result ClientImpl::Put(const std::string &path,
                               const UploadFormDataItems &items,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return Put(path, Headers(), items, progress);
 }
 
 inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const UploadFormDataItems &items,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   const auto &boundary = detail::make_multipart_data_boundary();
   const auto &content_type =
       detail::serialize_multipart_formdata_get_content_type(boundary);
@@ -19287,7 +19337,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const UploadFormDataItems &items,
                               const std::string &boundary,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   if (!detail::is_multipart_boundary_chars_valid(boundary)) {
     return Result{nullptr, Error::UnsupportedMultipartBoundaryChars};
   }
@@ -19303,7 +19353,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const char *body, size_t content_length,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, body, content_length, nullptr, nullptr,
       content_type, nullptr, progress);
@@ -19312,7 +19362,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const std::string &body,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, body.data(), body.size(), nullptr, nullptr,
       content_type, nullptr, progress);
@@ -19322,7 +19372,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               size_t content_length,
                               ContentProvider content_provider,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, nullptr, content_length,
       std::move(content_provider), nullptr, content_type, nullptr, progress);
@@ -19333,7 +19383,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               ContentProvider content_provider,
                               const std::string &content_type,
                               ContentReceiver content_receiver,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, nullptr, content_length,
       std::move(content_provider), nullptr, content_type,
@@ -19343,7 +19393,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               ContentProviderWithoutLength content_provider,
                               const std::string &content_type,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, nullptr, 0, nullptr, std::move(content_provider),
       content_type, nullptr, progress);
@@ -19353,7 +19403,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               ContentProviderWithoutLength content_provider,
                               const std::string &content_type,
                               ContentReceiver content_receiver,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, nullptr, 0, nullptr, std::move(content_provider),
       content_type, std::move(content_receiver), progress);
@@ -19362,7 +19412,7 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const UploadFormDataItems &items,
                               const FormDataProviderItems &provider_items,
-                              UploadProgress progress) {
+                              ProgressHandler progress) {
   const auto &boundary = detail::make_multipart_data_boundary();
   const auto &content_type =
       detail::serialize_multipart_formdata_get_content_type(boundary);
@@ -19376,10 +19426,10 @@ inline Result ClientImpl::Put(const std::string &path, const Headers &headers,
                               const std::string &body,
                               const std::string &content_type,
                               ContentReceiver content_receiver,
-                              DownloadProgress progress) {
+                              ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PUT", path, headers, body.data(), body.size(), nullptr, nullptr,
-      content_type, std::move(content_receiver), nullptr, std::move(progress));
+      content_type, std::move(content_receiver), std::move(progress));
 }
 
 inline Result ClientImpl::Patch(const std::string &path) {
@@ -19387,21 +19437,21 @@ inline Result ClientImpl::Patch(const std::string &path) {
 }
 
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, headers, nullptr, 0, std::string(), progress);
 }
 
 inline Result ClientImpl::Patch(const std::string &path, const char *body,
                                 size_t content_length,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), body, content_length, content_type, progress);
 }
 
 inline Result ClientImpl::Patch(const std::string &path,
                                 const std::string &body,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), body, content_type, progress);
 }
 
@@ -19412,7 +19462,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Params &params) {
 inline Result ClientImpl::Patch(const std::string &path, size_t content_length,
                                 ContentProvider content_provider,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), content_length, std::move(content_provider),
                content_type, progress);
 }
@@ -19421,7 +19471,7 @@ inline Result ClientImpl::Patch(const std::string &path, size_t content_length,
                                 ContentProvider content_provider,
                                 const std::string &content_type,
                                 ContentReceiver content_receiver,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), content_length, std::move(content_provider),
                content_type, std::move(content_receiver), progress);
 }
@@ -19429,7 +19479,7 @@ inline Result ClientImpl::Patch(const std::string &path, size_t content_length,
 inline Result ClientImpl::Patch(const std::string &path,
                                 ContentProviderWithoutLength content_provider,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), std::move(content_provider), content_type,
                progress);
 }
@@ -19438,7 +19488,7 @@ inline Result ClientImpl::Patch(const std::string &path,
                                 ContentProviderWithoutLength content_provider,
                                 const std::string &content_type,
                                 ContentReceiver content_receiver,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), std::move(content_provider), content_type,
                std::move(content_receiver), progress);
 }
@@ -19451,13 +19501,13 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
 
 inline Result ClientImpl::Patch(const std::string &path,
                                 const UploadFormDataItems &items,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return Patch(path, Headers(), items, progress);
 }
 
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const UploadFormDataItems &items,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   const auto &boundary = detail::make_multipart_data_boundary();
   const auto &content_type =
       detail::serialize_multipart_formdata_get_content_type(boundary);
@@ -19470,7 +19520,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const UploadFormDataItems &items,
                                 const std::string &boundary,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   if (!detail::is_multipart_boundary_chars_valid(boundary)) {
     return Result{nullptr, Error::UnsupportedMultipartBoundaryChars};
   }
@@ -19486,7 +19536,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const char *body, size_t content_length,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, body, content_length, nullptr, nullptr,
       content_type, nullptr, progress);
@@ -19495,7 +19545,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const std::string &body,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, body.data(), body.size(), nullptr, nullptr,
       content_type, nullptr, progress);
@@ -19505,7 +19555,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 size_t content_length,
                                 ContentProvider content_provider,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, nullptr, content_length,
       std::move(content_provider), nullptr, content_type, nullptr, progress);
@@ -19516,7 +19566,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 ContentProvider content_provider,
                                 const std::string &content_type,
                                 ContentReceiver content_receiver,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, nullptr, content_length,
       std::move(content_provider), nullptr, content_type,
@@ -19526,7 +19576,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 ContentProviderWithoutLength content_provider,
                                 const std::string &content_type,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, nullptr, 0, nullptr, std::move(content_provider),
       content_type, nullptr, progress);
@@ -19536,7 +19586,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 ContentProviderWithoutLength content_provider,
                                 const std::string &content_type,
                                 ContentReceiver content_receiver,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, nullptr, 0, nullptr, std::move(content_provider),
       content_type, std::move(content_receiver), progress);
@@ -19545,7 +19595,7 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
 inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const UploadFormDataItems &items,
                                 const FormDataProviderItems &provider_items,
-                                UploadProgress progress) {
+                                ProgressHandler progress) {
   const auto &boundary = detail::make_multipart_data_boundary();
   const auto &content_type =
       detail::serialize_multipart_formdata_get_content_type(boundary);
@@ -19559,34 +19609,34 @@ inline Result ClientImpl::Patch(const std::string &path, const Headers &headers,
                                 const std::string &body,
                                 const std::string &content_type,
                                 ContentReceiver content_receiver,
-                                DownloadProgress progress) {
+                                ProgressHandler progress) {
   return send_with_content_provider_and_receiver(
       "PATCH", path, headers, body.data(), body.size(), nullptr, nullptr,
-      content_type, std::move(content_receiver), nullptr, std::move(progress));
+      content_type, std::move(content_receiver), std::move(progress));
 }
 
 inline Result ClientImpl::Delete(const std::string &path,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   return Delete(path, Headers(), std::string(), std::string(), progress);
 }
 
 inline Result ClientImpl::Delete(const std::string &path,
                                  const Headers &headers,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   return Delete(path, headers, std::string(), std::string(), progress);
 }
 
 inline Result ClientImpl::Delete(const std::string &path, const char *body,
                                  size_t content_length,
                                  const std::string &content_type,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   return Delete(path, Headers(), body, content_length, content_type, progress);
 }
 
 inline Result ClientImpl::Delete(const std::string &path,
                                  const std::string &body,
                                  const std::string &content_type,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   return Delete(path, Headers(), body.data(), body.size(), content_type,
                 progress);
 }
@@ -19595,19 +19645,19 @@ inline Result ClientImpl::Delete(const std::string &path,
                                  const Headers &headers,
                                  const std::string &body,
                                  const std::string &content_type,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   return Delete(path, headers, body.data(), body.size(), content_type,
                 progress);
 }
 
 inline Result ClientImpl::Delete(const std::string &path, const Params &params,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   return Delete(path, Headers(), params, progress);
 }
 
 inline Result ClientImpl::Delete(const std::string &path,
                                  const Headers &headers, const Params &params,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   auto query = detail::params_to_query_str(params);
   return Delete(path, headers, query, "application/x-www-form-urlencoded",
                 progress);
@@ -19617,12 +19667,12 @@ inline Result ClientImpl::Delete(const std::string &path,
                                  const Headers &headers, const char *body,
                                  size_t content_length,
                                  const std::string &content_type,
-                                 DownloadProgress progress) {
+                                 ProgressHandler progress) {
   Request req;
   req.method = "DELETE";
   req.headers = headers;
   req.path = path;
-  req.download_progress = std::move(progress);
+  req.progress_handler = std::move(progress);
   if (max_timeout_msec_ > 0) {
     req.start_time_ = std::chrono::steady_clock::now();
   }
@@ -19925,50 +19975,50 @@ inline bool Client::is_valid() const {
   return cli_ != nullptr && cli_->is_valid();
 }
 
-inline Result Client::Get(const std::string &path, DownloadProgress progress) {
+inline Result Client::Get(const std::string &path, ProgressHandler progress) {
   return cli_->Get(path, std::move(progress));
 }
 inline Result Client::Get(const std::string &path, const Headers &headers,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, headers, std::move(progress));
 }
 inline Result Client::Get(const std::string &path,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, std::move(content_receiver), std::move(progress));
 }
 inline Result Client::Get(const std::string &path, const Headers &headers,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, headers, std::move(content_receiver),
                    std::move(progress));
 }
 inline Result Client::Get(const std::string &path,
                           ResponseHandler response_handler,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, std::move(response_handler),
                    std::move(content_receiver), std::move(progress));
 }
 inline Result Client::Get(const std::string &path, const Headers &headers,
                           ResponseHandler response_handler,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, headers, std::move(response_handler),
                    std::move(content_receiver), std::move(progress));
 }
 inline Result Client::Get(const std::string &path, const Params &params,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, params, std::move(progress));
 }
 inline Result Client::Get(const std::string &path, const Params &params,
-                          const Headers &headers, DownloadProgress progress) {
+                          const Headers &headers, ProgressHandler progress) {
   return cli_->Get(path, params, headers, std::move(progress));
 }
 inline Result Client::Get(const std::string &path, const Params &params,
                           const Headers &headers,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, params, headers, std::move(content_receiver),
                    std::move(progress));
 }
@@ -19976,7 +20026,7 @@ inline Result Client::Get(const std::string &path, const Params &params,
                           const Headers &headers,
                           ResponseHandler response_handler,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Get(path, params, headers, std::move(response_handler),
                    std::move(content_receiver), std::move(progress));
 }
@@ -19993,31 +20043,31 @@ inline Result Client::Post(const std::string &path, const Headers &headers) {
 inline Result Client::Post(const std::string &path, const char *body,
                            size_t content_length,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, body, content_length, content_type, progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            const char *body, size_t content_length,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, body, content_length, content_type,
                     progress);
 }
 inline Result Client::Post(const std::string &path, const std::string &body,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, body, content_type, progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            const std::string &body,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, body, content_type, progress);
 }
 inline Result Client::Post(const std::string &path, size_t content_length,
                            ContentProvider content_provider,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, content_length, std::move(content_provider),
                     content_type, progress);
 }
@@ -20025,21 +20075,21 @@ inline Result Client::Post(const std::string &path, size_t content_length,
                            ContentProvider content_provider,
                            const std::string &content_type,
                            ContentReceiver content_receiver,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, content_length, std::move(content_provider),
                     content_type, std::move(content_receiver), progress);
 }
 inline Result Client::Post(const std::string &path,
                            ContentProviderWithoutLength content_provider,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, std::move(content_provider), content_type, progress);
 }
 inline Result Client::Post(const std::string &path,
                            ContentProviderWithoutLength content_provider,
                            const std::string &content_type,
                            ContentReceiver content_receiver,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, std::move(content_provider), content_type,
                     std::move(content_receiver), progress);
 }
@@ -20047,7 +20097,7 @@ inline Result Client::Post(const std::string &path, const Headers &headers,
                            size_t content_length,
                            ContentProvider content_provider,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, content_length, std::move(content_provider),
                     content_type, progress);
 }
@@ -20056,14 +20106,14 @@ inline Result Client::Post(const std::string &path, const Headers &headers,
                            ContentProvider content_provider,
                            const std::string &content_type,
                            ContentReceiver content_receiver,
-                           DownloadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, content_length, std::move(content_provider),
                     content_type, std::move(content_receiver), progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            ContentProviderWithoutLength content_provider,
                            const std::string &content_type,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, std::move(content_provider), content_type,
                     progress);
 }
@@ -20071,7 +20121,7 @@ inline Result Client::Post(const std::string &path, const Headers &headers,
                            ContentProviderWithoutLength content_provider,
                            const std::string &content_type,
                            ContentReceiver content_receiver,
-                           DownloadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, std::move(content_provider), content_type,
                     std::move(content_receiver), progress);
 }
@@ -20084,31 +20134,31 @@ inline Result Client::Post(const std::string &path, const Headers &headers,
 }
 inline Result Client::Post(const std::string &path,
                            const UploadFormDataItems &items,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, items, progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            const UploadFormDataItems &items,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, items, progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            const UploadFormDataItems &items,
                            const std::string &boundary,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, items, boundary, progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            const UploadFormDataItems &items,
                            const FormDataProviderItems &provider_items,
-                           UploadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, items, provider_items, progress);
 }
 inline Result Client::Post(const std::string &path, const Headers &headers,
                            const std::string &body,
                            const std::string &content_type,
                            ContentReceiver content_receiver,
-                           DownloadProgress progress) {
+                           ProgressHandler progress) {
   return cli_->Post(path, headers, body, content_type,
                     std::move(content_receiver), progress);
 }
@@ -20120,30 +20170,30 @@ inline Result Client::Put(const std::string &path, const Headers &headers) {
 inline Result Client::Put(const std::string &path, const char *body,
                           size_t content_length,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, body, content_length, content_type, progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           const char *body, size_t content_length,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, body, content_length, content_type, progress);
 }
 inline Result Client::Put(const std::string &path, const std::string &body,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, body, content_type, progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           const std::string &body,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, body, content_type, progress);
 }
 inline Result Client::Put(const std::string &path, size_t content_length,
                           ContentProvider content_provider,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, content_length, std::move(content_provider),
                    content_type, progress);
 }
@@ -20151,21 +20201,21 @@ inline Result Client::Put(const std::string &path, size_t content_length,
                           ContentProvider content_provider,
                           const std::string &content_type,
                           ContentReceiver content_receiver,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, content_length, std::move(content_provider),
                    content_type, std::move(content_receiver), progress);
 }
 inline Result Client::Put(const std::string &path,
                           ContentProviderWithoutLength content_provider,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, std::move(content_provider), content_type, progress);
 }
 inline Result Client::Put(const std::string &path,
                           ContentProviderWithoutLength content_provider,
                           const std::string &content_type,
                           ContentReceiver content_receiver,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, std::move(content_provider), content_type,
                    std::move(content_receiver), progress);
 }
@@ -20173,7 +20223,7 @@ inline Result Client::Put(const std::string &path, const Headers &headers,
                           size_t content_length,
                           ContentProvider content_provider,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, content_length, std::move(content_provider),
                    content_type, progress);
 }
@@ -20182,14 +20232,14 @@ inline Result Client::Put(const std::string &path, const Headers &headers,
                           ContentProvider content_provider,
                           const std::string &content_type,
                           ContentReceiver content_receiver,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, content_length, std::move(content_provider),
                    content_type, std::move(content_receiver), progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           ContentProviderWithoutLength content_provider,
                           const std::string &content_type,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, std::move(content_provider), content_type,
                    progress);
 }
@@ -20197,7 +20247,7 @@ inline Result Client::Put(const std::string &path, const Headers &headers,
                           ContentProviderWithoutLength content_provider,
                           const std::string &content_type,
                           ContentReceiver content_receiver,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, std::move(content_provider), content_type,
                    std::move(content_receiver), progress);
 }
@@ -20210,31 +20260,31 @@ inline Result Client::Put(const std::string &path, const Headers &headers,
 }
 inline Result Client::Put(const std::string &path,
                           const UploadFormDataItems &items,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, items, progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           const UploadFormDataItems &items,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, items, progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           const UploadFormDataItems &items,
                           const std::string &boundary,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, items, boundary, progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           const UploadFormDataItems &items,
                           const FormDataProviderItems &provider_items,
-                          UploadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, items, provider_items, progress);
 }
 inline Result Client::Put(const std::string &path, const Headers &headers,
                           const std::string &body,
                           const std::string &content_type,
                           ContentReceiver content_receiver,
-                          DownloadProgress progress) {
+                          ProgressHandler progress) {
   return cli_->Put(path, headers, body, content_type, content_receiver,
                    progress);
 }
@@ -20248,31 +20298,31 @@ inline Result Client::Patch(const std::string &path, const Headers &headers) {
 inline Result Client::Patch(const std::string &path, const char *body,
                             size_t content_length,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, body, content_length, content_type, progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             const char *body, size_t content_length,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, body, content_length, content_type,
                      progress);
 }
 inline Result Client::Patch(const std::string &path, const std::string &body,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, body, content_type, progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             const std::string &body,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, body, content_type, progress);
 }
 inline Result Client::Patch(const std::string &path, size_t content_length,
                             ContentProvider content_provider,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, content_length, std::move(content_provider),
                      content_type, progress);
 }
@@ -20280,21 +20330,21 @@ inline Result Client::Patch(const std::string &path, size_t content_length,
                             ContentProvider content_provider,
                             const std::string &content_type,
                             ContentReceiver content_receiver,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, content_length, std::move(content_provider),
                      content_type, std::move(content_receiver), progress);
 }
 inline Result Client::Patch(const std::string &path,
                             ContentProviderWithoutLength content_provider,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, std::move(content_provider), content_type, progress);
 }
 inline Result Client::Patch(const std::string &path,
                             ContentProviderWithoutLength content_provider,
                             const std::string &content_type,
                             ContentReceiver content_receiver,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, std::move(content_provider), content_type,
                      std::move(content_receiver), progress);
 }
@@ -20302,7 +20352,7 @@ inline Result Client::Patch(const std::string &path, const Headers &headers,
                             size_t content_length,
                             ContentProvider content_provider,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, content_length, std::move(content_provider),
                      content_type, progress);
 }
@@ -20311,14 +20361,14 @@ inline Result Client::Patch(const std::string &path, const Headers &headers,
                             ContentProvider content_provider,
                             const std::string &content_type,
                             ContentReceiver content_receiver,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, content_length, std::move(content_provider),
                      content_type, std::move(content_receiver), progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             ContentProviderWithoutLength content_provider,
                             const std::string &content_type,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, std::move(content_provider), content_type,
                      progress);
 }
@@ -20326,7 +20376,7 @@ inline Result Client::Patch(const std::string &path, const Headers &headers,
                             ContentProviderWithoutLength content_provider,
                             const std::string &content_type,
                             ContentReceiver content_receiver,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, std::move(content_provider), content_type,
                      std::move(content_receiver), progress);
 }
@@ -20339,73 +20389,73 @@ inline Result Client::Patch(const std::string &path, const Headers &headers,
 }
 inline Result Client::Patch(const std::string &path,
                             const UploadFormDataItems &items,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, items, progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             const UploadFormDataItems &items,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, items, progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             const UploadFormDataItems &items,
                             const std::string &boundary,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, items, boundary, progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             const UploadFormDataItems &items,
                             const FormDataProviderItems &provider_items,
-                            UploadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, items, provider_items, progress);
 }
 inline Result Client::Patch(const std::string &path, const Headers &headers,
                             const std::string &body,
                             const std::string &content_type,
                             ContentReceiver content_receiver,
-                            DownloadProgress progress) {
+                            ProgressHandler progress) {
   return cli_->Patch(path, headers, body, content_type, content_receiver,
                      progress);
 }
 
 inline Result Client::Delete(const std::string &path,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, progress);
 }
 inline Result Client::Delete(const std::string &path, const Headers &headers,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, headers, progress);
 }
 inline Result Client::Delete(const std::string &path, const char *body,
                              size_t content_length,
                              const std::string &content_type,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, body, content_length, content_type, progress);
 }
 inline Result Client::Delete(const std::string &path, const Headers &headers,
                              const char *body, size_t content_length,
                              const std::string &content_type,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, headers, body, content_length, content_type,
                       progress);
 }
 inline Result Client::Delete(const std::string &path, const std::string &body,
                              const std::string &content_type,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, body, content_type, progress);
 }
 inline Result Client::Delete(const std::string &path, const Headers &headers,
                              const std::string &body,
                              const std::string &content_type,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, headers, body, content_type, progress);
 }
 inline Result Client::Delete(const std::string &path, const Params &params,
-                             DownloadProgress progress) {
+                             ProgressHandler progress) {
   return cli_->Delete(path, params, progress);
 }
 inline Result Client::Delete(const std::string &path, const Headers &headers,
-                             const Params &params, DownloadProgress progress) {
+                             const Params &params, ProgressHandler progress) {
   return cli_->Delete(path, headers, params, progress);
 }
 
