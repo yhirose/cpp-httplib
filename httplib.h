@@ -3259,6 +3259,8 @@ private:
   template <typename ClientType> void setup_redirect_client(ClientType &client);
   bool handle_request(Stream &strm, Request &req, Response &res,
                       bool close_connection, Error &error);
+  bool answers_auth_challenge(const Request &req, const Response &res,
+                              std::map<std::string, std::string> &auth) const;
   std::unique_ptr<Response> send_with_content_provider_and_receiver(
       Request &req, const char *body, size_t content_length,
       ContentProvider content_provider,
@@ -17969,6 +17971,40 @@ inline std::string ClientImpl::proxy_target_prefix() const {
   return "http://" + detail::make_host_and_port_string(host_, port_, false);
 }
 
+// Whether the client answers the Digest challenge in `res` by sending `req`
+// again. Fills `auth` with the challenge's parameters.
+inline bool ClientImpl::answers_auth_challenge(
+    const Request &req, const Response &res,
+    std::map<std::string, std::string> &auth) const {
+#ifdef CPPHTTPLIB_SSL_ENABLED
+  if ((res.status != StatusCode::Unauthorized_401 &&
+       res.status != StatusCode::ProxyAuthenticationRequired_407) ||
+      req.authorization_count_ >= 5) {
+    return false;
+  }
+  auto is_proxy = res.status == StatusCode::ProxyAuthenticationRequired_407;
+
+  // Only retry when the 407 actually came from a proxy hop: plain HTTP
+  // through an enabled proxy. HTTPS via CONNECT tunnels the 407 from the
+  // origin (#2457); direct/bypassed origins have no proxy hop at all.
+  if (is_proxy && !(!is_ssl() && is_proxy_enabled_for_host(host_))) {
+    return false;
+  }
+
+  const auto &username =
+      is_proxy ? proxy_digest_auth_username_ : digest_auth_username_;
+  const auto &password =
+      is_proxy ? proxy_digest_auth_password_ : digest_auth_password_;
+  return !username.empty() && !password.empty() &&
+         detail::parse_www_authenticate(res, auth, is_proxy);
+#else
+  (void)req;
+  (void)res;
+  (void)auth;
+  return false;
+#endif
+}
+
 inline bool ClientImpl::handle_request(Stream &strm, Request &req,
                                        Response &res, bool close_connection,
                                        Error &error) {
@@ -18030,40 +18066,25 @@ inline bool ClientImpl::handle_request(Stream &strm, Request &req,
   }
 
 #ifdef CPPHTTPLIB_SSL_ENABLED
-  if ((res.status == StatusCode::Unauthorized_401 ||
-       res.status == StatusCode::ProxyAuthenticationRequired_407) &&
-      req.authorization_count_ < 5) {
+  std::map<std::string, std::string> auth;
+  if (answers_auth_challenge(req, res, auth)) {
     auto is_proxy = res.status == StatusCode::ProxyAuthenticationRequired_407;
-
-    // Only retry when the 407 actually came from a proxy hop: plain HTTP
-    // through an enabled proxy. HTTPS via CONNECT tunnels the 407 from the
-    // origin (#2457); direct/bypassed origins have no proxy hop at all.
-    if (is_proxy && !(!is_ssl() && is_proxy_enabled_for_host(host_))) {
-      return ret;
-    }
-
     const auto &username =
         is_proxy ? proxy_digest_auth_username_ : digest_auth_username_;
     const auto &password =
         is_proxy ? proxy_digest_auth_password_ : digest_auth_password_;
 
-    if (!username.empty() && !password.empty()) {
-      std::map<std::string, std::string> auth;
-      if (detail::parse_www_authenticate(res, auth, is_proxy)) {
-        Request new_req = req;
-        new_req.authorization_count_ += 1;
-        new_req.headers.erase(is_proxy ? "Proxy-Authorization"
-                                       : "Authorization");
-        new_req.headers.insert(detail::make_digest_authentication_header(
-            req, make_request_target(req), auth, new_req.authorization_count_,
-            detail::random_string(10), username, password, is_proxy));
+    Request new_req = req;
+    new_req.authorization_count_ += 1;
+    new_req.headers.erase(is_proxy ? "Proxy-Authorization" : "Authorization");
+    new_req.headers.insert(detail::make_digest_authentication_header(
+        req, make_request_target(req), auth, new_req.authorization_count_,
+        detail::random_string(10), username, password, is_proxy));
 
-        Response new_res;
+    Response new_res;
 
-        ret = send(new_req, new_res, error);
-        if (ret) { res = std::move(new_res); }
-      }
-    }
+    ret = send(new_req, new_res, error);
+    if (ret) { res = std::move(new_res); }
   }
 #endif
 
@@ -18798,9 +18819,13 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
       }
     }
 
-    auto redirect = follow_location_ && detail::is_redirect(res);
+    // A redirect or a challenge the client answers itself is not the response
+    // the caller asked for.
+    std::map<std::string, std::string> auth;
+    auto answered_by_client = (follow_location_ && detail::is_redirect(res)) ||
+                              answers_auth_challenge(req, res, auth);
 
-    if (req.response_handler && !redirect) {
+    if (req.response_handler && !answered_by_client) {
       if (!req.response_handler(res)) {
         error = Error::Canceled;
         return false;
@@ -18811,7 +18836,7 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
         req.content_receiver
             ? static_cast<ContentReceiverWithProgress>(
                   [&](const char *buf, size_t n, size_t off, size_t len) {
-                    if (redirect) { return true; }
+                    if (answered_by_client) { return true; }
                     auto ret = req.content_receiver(buf, n, off, len);
                     if (!ret) { error = Error::Canceled; }
                     return ret;
@@ -18829,9 +18854,8 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
                     return true;
                   });
 
-    // A redirect's body is not the response the caller asked for.
     detail::BodyProgress download_progress;
-    if (req.progress_handler && !redirect) {
+    if (req.progress_handler && !answered_by_client) {
       download_progress = [&](size_t current, size_t total) {
         progress.downloaded = current;
         progress.download_total = total;

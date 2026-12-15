@@ -4417,6 +4417,72 @@ TEST(DigestAuthTest, UriIsTheRequestTargetSent) {
   EXPECT_EQ(target, uri);
 }
 
+// A challenge the client answers itself is not the response the caller asked
+// for: only the response to the retry reaches the handlers.
+TEST(DigestAuthTest, AnsweredChallengeIsNotHandedToTheCaller) {
+  Server svr;
+  svr.Get("/", [](const Request &req, Response &res) {
+    if (!req.has_header("Authorization") ||
+        req.get_header_value("Authorization").find("\"good\"") ==
+            std::string::npos) {
+      res.status = StatusCode::Unauthorized_401;
+      res.set_header("WWW-Authenticate",
+                     "Digest realm=\"r\", qop=\"auth\", nonce=\"n\"");
+      res.set_content("denied", "text/plain");
+      return;
+    }
+    res.set_content("ok", "text/plain");
+  });
+  auto port = svr.bind_to_any_port(HOST);
+  std::thread t([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  struct Seen {
+    std::string body;
+    std::vector<int> statuses;
+    std::vector<size_t> download_totals;
+  };
+  auto get = [&](const std::string &username, Seen &seen) {
+    Client cli(HOST, port);
+    cli.set_digest_auth(username, "world");
+    return cli.Get(
+        "/",
+        [&](const Response &res) {
+          seen.statuses.push_back(res.status);
+          return true;
+        },
+        [&](const char *data, size_t len) {
+          seen.body.append(data, len);
+          return true;
+        },
+        [&](const Progress &p) {
+          seen.download_totals.push_back(p.download_total);
+          return true;
+        });
+  };
+
+  Seen answered;
+  auto res = get("good", answered);
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("ok", answered.body);
+  EXPECT_EQ(std::vector<int>{StatusCode::OK_200}, answered.statuses);
+  EXPECT_EQ(std::vector<size_t>{2}, answered.download_totals);
+
+  // The 401 left after the last retry is the response, so it is handed over.
+  Seen refused;
+  res = get("bad", refused);
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::Unauthorized_401, res->status);
+  EXPECT_EQ("denied", refused.body);
+  EXPECT_EQ(std::vector<int>{StatusCode::Unauthorized_401}, refused.statuses);
+  EXPECT_EQ(std::vector<size_t>{6}, refused.download_totals);
+}
+
 // A Digest challenge the client can't answer (realm or nonce missing, or no
 // algorithm or qop option it implements) must leave the 401 as it is, without
 // a retry.
