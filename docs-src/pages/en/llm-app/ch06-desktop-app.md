@@ -422,8 +422,9 @@ bool download_model(const ModelInfo &model,
       return ofs.good();
     },
     // progress: Report download progress (return false to abort)
-    [&, last_pct = -1](size_t current, size_t total) mutable {
-      int pct = total ? (int)(current * 100 / total) : 0;
+    [&, last_pct = -1](const httplib::Progress &p) mutable {
+      int pct = p.download_total
+                    ? (int)(p.downloaded * 100 / p.download_total) : 0;
       if (pct == last_pct) return true; // Skip if the value hasn't changed
       last_pct = pct;
       return progress_cb(pct);

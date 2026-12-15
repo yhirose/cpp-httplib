@@ -1401,15 +1401,18 @@ auto res = cli.Post(
 ```cpp
 httplib::Client cli(url, port);
 
-// prints: 0 / 000 bytes => 50% complete
-auto res = cli.Get("/", [](size_t len, size_t total) {
-  printf("%lld / %lld bytes => %d%% complete\n",
-    len, total,
-    (int)(len*100/total));
+// prints: 500 / 1000 bytes => 50% complete
+auto res = cli.Get("/", [](const httplib::Progress &p) {
+  if (p.download_total > 0) {
+    printf("%zu / %zu bytes => %d%% complete\n",
+      p.downloaded, p.download_total,
+      (int)(p.downloaded * 100 / p.download_total));
+  }
   return true; // return 'false' if you want to cancel the request.
-}
-);
+});
 ```
+
+The same callback reports the request body (`uploaded` of `upload_total`) and the response body (`downloaded` of `download_total`), for every method. A total is 0 when it is not known, as for a chunked body, so check it before dividing.
 
 ![progress](https://user-images.githubusercontent.com/236374/33138910-495c4ecc-cf86-11e7-8693-2fc6d09615c4.gif)
 

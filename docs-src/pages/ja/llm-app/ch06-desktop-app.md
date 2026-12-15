@@ -422,8 +422,9 @@ bool download_model(const ModelInfo &model,
       return ofs.good();
     },
     // progress: ダウンロード進捗を通知（falseを返すと中断）
-    [&, last_pct = -1](size_t current, size_t total) mutable {
-      int pct = total ? (int)(current * 100 / total) : 0;
+    [&, last_pct = -1](const httplib::Progress &p) mutable {
+      int pct = p.download_total
+                    ? (int)(p.downloaded * 100 / p.download_total) : 0;
       if (pct == last_pct) return true; // 同じ値なら通知をスキップ
       last_pct = pct;
       return progress_cb(pct);
