@@ -23221,11 +23221,20 @@ TEST(RedirectTest, SeeOtherPreservesNonContentHeaders) {
   other.wait_until_ready();
 
   Headers req_headers = {
-      {"Accept", "application/json"},    {"Cookie", "session=abc"},
-      {"Authorization", "Bearer token"}, {"X-Request-Id", "req-42"},
-      {"Content-Length", "7"},           {"Content-Encoding", "identity"},
-      {"Content-Language", "en"},        {"Content-Location", "/orig"},
-      {"Content-Range", "bytes 0-6/7"},  {"Expect", "100-continue"},
+      {"Accept", "application/json"},
+      {"Cookie", "session=abc"},
+      {"Authorization", "Bearer token"},
+      {"X-Request-Id", "req-42"},
+      {"Content-Length", "7"},
+      {"Content-Encoding", "identity"},
+      {"Content-Language", "en"},
+      {"Content-Location", "/orig"},
+      {"Content-Range", "bytes 0-6/7"},
+      {"Expect", "100-continue"},
+      {"Digest", "SHA-256=x"},
+      {"Content-Digest", "sha-256=:x=:"},
+      {"Repr-Digest", "sha-256=:x=:"},
+      {"Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT"},
   };
 
   auto check = [&](const std::string &path, const std::string &body,
@@ -23245,7 +23254,8 @@ TEST(RedirectTest, SeeOtherPreservesNonContentHeaders) {
     EXPECT_EQ(same_origin, seen.has_header("Authorization")) << path;
     for (auto name :
          {"Content-Length", "Content-Type", "Content-Encoding",
-          "Content-Language", "Content-Location", "Content-Range", "Expect"}) {
+          "Content-Language", "Content-Location", "Content-Range", "Expect",
+          "Digest", "Content-Digest", "Repr-Digest", "Last-Modified"}) {
       EXPECT_FALSE(seen.has_header(name)) << path << ": " << name;
     }
   };

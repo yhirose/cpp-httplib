@@ -10367,7 +10367,8 @@ inline bool redirect(T &cli, Request &req, Response &res,
     // A request changed to GET loses its content headers (RFC 9110 15.4)
     for (const char *name :
          {"Content-Length", "Content-Type", "Content-Encoding",
-          "Content-Language", "Content-Location", "Content-Range", "Expect"}) {
+          "Content-Language", "Content-Location", "Content-Range", "Expect",
+          "Digest", "Content-Digest", "Repr-Digest", "Last-Modified"}) {
       new_req.headers.erase(name);
     }
   }
