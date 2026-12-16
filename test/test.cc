@@ -14038,6 +14038,69 @@ TEST(ContentProviderCancelTest, StillReadsEarlyResponse) {
   EXPECT_EQ(StatusCode::PayloadTooLarge_413, res.status);
 }
 
+// A failed write is a write error, even when the provider passes on
+// sink.write()'s false
+TEST(ContentProviderCancelTest, FailedWriteIsAWriteError) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  // Bigger than the socket buffers, so the reset arrives during this write
+  std::string chunk(32 * 1024 * 1024, 'x');
+
+  auto run = [&](const char *label, std::function<Result(Client &)> send) {
+    SCOPED_TRACE(label);
+    SilentListener listener;
+    ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+    Client cli("127.0.0.1", listener.port);
+    auto ended = std::async(std::launch::async, [&] { return send(cli); });
+
+    auto peer = listener.accept();
+    ASSERT_NE(INVALID_SOCKET, peer);
+    std::string received;
+    char buf[64 * 1024];
+    auto headers_read = false;
+    while (received.size() < 1024 * 1024) {
+      auto n = detail::read_socket(peer, buf, sizeof(buf), 0);
+      if (n <= 0) { break; }
+      received.append(buf, static_cast<size_t>(n));
+      if (!headers_read && received.find("\r\n\r\n") != std::string::npos) {
+        headers_read = true;
+        if (received.find("100-continue") != std::string::npos) {
+          std::string interim = "HTTP/1.1 100 Continue\r\n\r\n";
+          detail::send_socket(peer, interim.data(), interim.size(), 0);
+        }
+      }
+    }
+    linger reset{1, 0};
+    setsockopt(peer, SOL_SOCKET, SO_LINGER,
+               reinterpret_cast<const char *>(&reset), sizeof(reset));
+    detail::close_socket(peer);
+
+    ASSERT_EQ(std::future_status::ready,
+              ended.wait_for(std::chrono::seconds(5)));
+    EXPECT_EQ(Error::Write, ended.get().error());
+  };
+
+  run("with length", [&](Client &cli) {
+    return cli.Put(
+        "/", chunk.size() * 4,
+        [&](size_t, size_t, DataSink &sink) {
+          return sink.write(chunk.data(), chunk.size());
+        },
+        "text/plain");
+  });
+  run("without length", [&](Client &cli) {
+    return cli.Put(
+        "/",
+        [&](size_t, DataSink &sink) {
+          return sink.write(chunk.data(), chunk.size());
+        },
+        "text/plain");
+  });
+}
+
 TEST(StreamingTest, ChunkedZeroLengthWriteDoesNotEndTheBody) {
   // A provider reaching a pass with nothing to hand over - an empty buffer
   // popped off a queue, say - must not be taken to mean the body is finished.

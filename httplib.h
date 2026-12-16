@@ -10040,6 +10040,12 @@ inline bool write_data(Stream &strm, const char *d, size_t l) {
   return true;
 }
 
+// Why a body ended early: a failed write is a write error, even when the
+// provider passed on sink.write()'s false.
+inline Error content_provider_error(bool write_ok, bool canceled) {
+  return write_ok || canceled ? Error::Canceled : Error::Write;
+}
+
 template <typename T>
 inline bool
 write_content_with_progress(Stream &strm,
@@ -10088,11 +10094,9 @@ write_content_with_progress(Stream &strm,
     if (!strm.wait_writable() || !strm.is_peer_alive()) {
       error = Error::Write;
       return false;
-    } else if (!content_provider(offset, end_offset - offset, data_sink)) {
-      error = Error::Canceled;
-      return false;
-    } else if (!ok) {
-      error = canceled ? Error::Canceled : Error::Write;
+    } else if (!content_provider(offset, end_offset - offset, data_sink) ||
+               !ok) {
+      error = content_provider_error(ok, canceled);
       return false;
     }
 
@@ -10321,11 +10325,8 @@ inline bool write_content_chunked(Stream &strm,
     if (!strm.wait_writable() || !strm.is_peer_alive()) {
       error = Error::Write;
       return false;
-    } else if (!content_provider(offset, 0, data_sink)) {
-      error = Error::Canceled;
-      return false;
-    } else if (!ok) {
-      error = canceled ? Error::Canceled : Error::Write;
+    } else if (!content_provider(offset, 0, data_sink) || !ok) {
+      error = content_provider_error(ok, canceled);
       return false;
     }
   }
