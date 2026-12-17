@@ -24406,6 +24406,14 @@ inline void set_wolfssl_password_cb(WOLFSSL_CTX *ctx, const char *password) {
       });
 }
 
+inline std::string asn1_string_to_string(WOLFSSL_ASN1_STRING *str) {
+  auto data = wolfSSL_ASN1_STRING_data(str);
+  auto len = wolfSSL_ASN1_STRING_length(str);
+  if (!data || len <= 0) { return std::string(); }
+  return std::string(reinterpret_cast<const char *>(data),
+                     static_cast<size_t>(len));
+}
+
 } // namespace impl
 
 inline ctx_t create_client_context() {
@@ -24994,42 +25002,28 @@ inline bool verify_hostname(cert_t cert, const char *hostname) {
   auto *san_names = static_cast<WOLF_STACK_OF(WOLFSSL_GENERAL_NAME) *>(
       wolfSSL_X509_get_ext_d2i(x509, NID_subject_alt_name, nullptr, nullptr));
 
-  if (san_names) {
-    int san_count = wolfSSL_sk_num(san_names);
-    for (int i = 0; i < san_count; i++) {
-      auto *names =
-          static_cast<WOLFSSL_GENERAL_NAME *>(wolfSSL_sk_value(san_names, i));
-      if (!names) continue;
+  auto matched = false;
+  auto san_count = san_names ? wolfSSL_sk_num(san_names) : 0;
+  for (int i = 0; i < san_count && !matched; i++) {
+    auto *names =
+        static_cast<WOLFSSL_GENERAL_NAME *>(wolfSSL_sk_value(san_names, i));
+    if (!names) continue;
 
-      if (!is_ip && names->type == WOLFSSL_GEN_DNS) {
-        // DNS name
-        unsigned char *dns_name = nullptr;
-        int dns_len = wolfSSL_ASN1_STRING_to_UTF8(&dns_name, names->d.dNSName);
-        if (dns_name && dns_len > 0) {
-          std::string san_name(reinterpret_cast<char *>(dns_name),
-                               static_cast<size_t>(dns_len));
-          XFREE(dns_name, nullptr, DYNAMIC_TYPE_OPENSSL);
-          if (detail::match_hostname(san_name, host_str)) {
-            wolfSSL_sk_free(san_names);
-            return true;
-          }
-        }
-      } else if (is_ip && names->type == WOLFSSL_GEN_IPADD) {
-        // IP address: only an iPAddress SAN of the same family (4 bytes for
-        // IPv4, 16 bytes for IPv6) may authenticate the host.
-        unsigned char *ip_data = wolfSSL_ASN1_STRING_data(names->d.iPAddress);
-        auto san_ip_len = wolfSSL_ASN1_STRING_length(names->d.iPAddress);
-        if (ip_data && san_ip_len == static_cast<int>(ip_len) &&
-            memcmp(ip_data, ip_bytes, ip_len) == 0) {
-          wolfSSL_sk_free(san_names);
-          return true;
-        }
-      }
+    if (!is_ip && names->type == WOLFSSL_GEN_DNS) {
+      auto san_name = impl::asn1_string_to_string(names->d.dNSName);
+      matched = !san_name.empty() && detail::match_hostname(san_name, host_str);
+    } else if (is_ip && names->type == WOLFSSL_GEN_IPADD) {
+      // IP address: only an iPAddress SAN of the same family (4 bytes for
+      // IPv4, 16 bytes for IPv6) may authenticate the host.
+      auto ip_data = wolfSSL_ASN1_STRING_data(names->d.iPAddress);
+      auto san_ip_len = wolfSSL_ASN1_STRING_length(names->d.iPAddress);
+      matched = ip_data && san_ip_len == static_cast<int>(ip_len) &&
+                memcmp(ip_data, ip_bytes, ip_len) == 0;
     }
-    wolfSSL_sk_free(san_names);
   }
+  wolfSSL_GENERAL_NAMES_free(san_names);
 
-  return false;
+  return matched;
 }
 
 inline uint64_t hostname_mismatch_code() {
@@ -25090,17 +25084,10 @@ inline bool get_cert_sans(cert_t cert, std::vector<SanEntry> &sans) {
 
     SanEntry entry;
     switch (name->type) {
-    case WOLFSSL_GEN_DNS: {
+    case WOLFSSL_GEN_DNS:
       entry.type = SanType::DNS;
-      unsigned char *dns_name = nullptr;
-      int dns_len = wolfSSL_ASN1_STRING_to_UTF8(&dns_name, name->d.dNSName);
-      if (dns_name && dns_len > 0) {
-        entry.value = std::string(reinterpret_cast<char *>(dns_name),
-                                  static_cast<size_t>(dns_len));
-        XFREE(dns_name, nullptr, DYNAMIC_TYPE_OPENSSL);
-      }
+      entry.value = impl::asn1_string_to_string(name->d.dNSName);
       break;
-    }
     case WOLFSSL_GEN_IPADD: {
       entry.type = SanType::IP;
       unsigned char *ip_data = wolfSSL_ASN1_STRING_data(name->d.iPAddress);
@@ -25125,35 +25112,19 @@ inline bool get_cert_sans(cert_t cert, std::vector<SanEntry> &sans) {
     }
     case WOLFSSL_GEN_EMAIL:
       entry.type = SanType::EMAIL;
-      {
-        unsigned char *email = nullptr;
-        int email_len = wolfSSL_ASN1_STRING_to_UTF8(&email, name->d.rfc822Name);
-        if (email && email_len > 0) {
-          entry.value = std::string(reinterpret_cast<char *>(email),
-                                    static_cast<size_t>(email_len));
-          XFREE(email, nullptr, DYNAMIC_TYPE_OPENSSL);
-        }
-      }
+      entry.value = impl::asn1_string_to_string(name->d.rfc822Name);
       break;
     case WOLFSSL_GEN_URI:
       entry.type = SanType::URI;
-      {
-        unsigned char *uri = nullptr;
-        int uri_len = wolfSSL_ASN1_STRING_to_UTF8(
-            &uri, name->d.uniformResourceIdentifier);
-        if (uri && uri_len > 0) {
-          entry.value = std::string(reinterpret_cast<char *>(uri),
-                                    static_cast<size_t>(uri_len));
-          XFREE(uri, nullptr, DYNAMIC_TYPE_OPENSSL);
-        }
-      }
+      entry.value =
+          impl::asn1_string_to_string(name->d.uniformResourceIdentifier);
       break;
     default: entry.type = SanType::OTHER; break;
     }
 
     if (!entry.value.empty()) { sans.push_back(std::move(entry)); }
   }
-  wolfSSL_sk_free(san_names);
+  wolfSSL_GENERAL_NAMES_free(san_names);
   return true;
 }
 
