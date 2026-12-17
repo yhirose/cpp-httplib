@@ -21801,6 +21801,14 @@ inline STACK_OF(X509_NAME) *
   return ca_list;
 }
 
+// A fixed buffer would drop the entries that do not fit
+inline std::string x509_name_to_string(const X509_NAME *name) {
+  auto str = X509_NAME_oneline(name, nullptr, 0);
+  if (!str) { return std::string(); }
+  auto se = detail::scope_exit([&] { OPENSSL_free(str); });
+  return std::string(str);
+}
+
 inline void free_verify_callback(void * /*parent*/, void *ptr,
                                  CRYPTO_EX_DATA * /*ad*/, int /*idx*/,
                                  long /*argl*/, void * /*argp*/) {
@@ -22426,9 +22434,7 @@ inline std::string get_cert_issuer_name(cert_t cert) {
   auto issuer_name = X509_get_issuer_name(x509);
   if (!issuer_name) return "";
 
-  char buf[256];
-  X509_NAME_oneline(issuer_name, buf, sizeof(buf));
-  return std::string(buf);
+  return impl::x509_name_to_string(issuer_name);
 }
 
 inline bool get_cert_sans(cert_t cert, std::vector<SanEntry> &sans) {
@@ -22664,11 +22670,7 @@ inline std::vector<std::string> get_ca_names(ctx_t ctx) {
       auto x509 = X509_OBJECT_get0_X509(obj);
       if (x509) {
         auto subject = X509_get_subject_name(x509);
-        if (subject) {
-          char buf[512];
-          X509_NAME_oneline(subject, buf, sizeof(buf));
-          names.push_back(buf);
-        }
+        if (subject) { names.push_back(impl::x509_name_to_string(subject)); }
       }
     }
   }

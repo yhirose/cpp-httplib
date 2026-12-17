@@ -30456,6 +30456,45 @@ EVP_PKEY *readPrivateKey(const std::string &strFileName) {
   return (pPrivateKey);
 }
 
+TEST(TlsCertNameTest, LongNames) {
+  // The issuer name and the CA name read from a certificate that has `cn` as
+  // both
+  auto read_names = [](const std::string &cn) {
+    auto name = X509_NAME_new();
+    auto cert = X509_new();
+    auto ctx = tls::create_client_context();
+    auto se = detail::scope_exit([&] {
+      tls::free_context(ctx);
+      X509_free(cert);
+      X509_NAME_free(name);
+    });
+
+    EXPECT_EQ(1, X509_NAME_add_entry_by_NID(
+                     name, NID_commonName, V_ASN1_UTF8STRING,
+                     reinterpret_cast<const unsigned char *>(cn.data()),
+                     static_cast<int>(cn.size()), -1, 0));
+    EXPECT_EQ(1, X509_set_issuer_name(cert, name));
+    EXPECT_EQ(1, X509_set_subject_name(cert, name));
+    EXPECT_EQ(1,
+              X509_STORE_add_cert(
+                  SSL_CTX_get_cert_store(static_cast<SSL_CTX *>(ctx)), cert));
+
+    tls::VerifyContext verify_ctx{};
+    verify_ctx.cert = cert;
+    return std::make_pair(verify_ctx.issuer_name(), tls::get_ca_names(ctx));
+  };
+
+  const std::string long_cn(1000, 'a');
+  auto names = read_names(long_cn);
+  EXPECT_EQ("/CN=" + long_cn, names.first);
+  EXPECT_EQ(std::vector<std::string>{"/CN=" + long_cn}, names.second);
+
+  // OpenSSL refuses to format a name over 1 MiB; each byte here takes four
+  names = read_names(std::string(256 * 1024, '\x01'));
+  EXPECT_EQ("", names.first);
+  EXPECT_EQ(std::vector<std::string>{""}, names.second);
+}
+
 TEST(BindServerTest, UpdateCerts) {
   SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE, CLIENT_CA_CERT_FILE);
   int port = svr.bind_to_any_port("0.0.0.0");
