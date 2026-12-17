@@ -7027,6 +7027,41 @@ TEST(NoContentTest, ContentLength) {
   }
 }
 
+TEST(NoContentTest, ResponseHandler) {
+  Server svr;
+  svr.Get("/hi", [](const Request & /*req*/, Response &res) {
+    res.status = StatusCode::NoContent_204;
+    res.set_header("ETag", "\"v1\"");
+  });
+  auto thread = std::thread([&]() { svr.listen(HOST, PORT); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, PORT);
+  size_t response_calls = 0;
+  size_t content_calls = 0;
+  auto res = cli.Get(
+      "/hi",
+      [&](const Response &response) {
+        response_calls++;
+        EXPECT_EQ(StatusCode::NoContent_204, response.status);
+        EXPECT_EQ("\"v1\"", response.get_header_value("ETag"));
+        return true;
+      },
+      [&](const char * /*data*/, size_t /*length*/) {
+        content_calls++;
+        return true;
+      });
+
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_TRUE(res->body.empty());
+  EXPECT_EQ(1u, response_calls);
+  EXPECT_EQ(0u, content_calls);
+}
+
 TEST(ResponseFramingTest, HandlerFramingHeadersAreReplaced) {
   Server svr;
 
