@@ -24414,6 +24414,18 @@ inline std::string asn1_string_to_string(WOLFSSL_ASN1_STRING *str) {
                      static_cast<size_t>(len));
 }
 
+// With FP_ECC and HAVE_THREAD_LS, wolfSSL caches curve points per thread, and
+// each thread has to free its cache before it ends (without HAVE_THREAD_LS the
+// threads share one cache). Called wherever wolfSSL may fill the cache.
+inline void free_ecc_cache_at_thread_exit() {
+#if defined(FP_ECC) && defined(HAVE_THREAD_LS)
+  struct CacheReleaser {
+    ~CacheReleaser() { wc_ecc_fp_free(); }
+  };
+  static thread_local CacheReleaser releaser;
+#endif
+}
+
 } // namespace impl
 
 inline ctx_t create_client_context() {
@@ -24576,6 +24588,7 @@ inline bool set_client_cert_pem(ctx_t ctx, const char *cert, const char *key,
                                 const char *password) {
   if (!ctx || !cert || !key) { return false; }
   auto wctx = static_cast<impl::WolfSSLContext *>(ctx);
+  impl::free_ecc_cache_at_thread_exit();
 
   // Load certificate
   int ret = wolfSSL_CTX_use_certificate_buffer(
@@ -24608,6 +24621,7 @@ inline bool set_client_cert_file(ctx_t ctx, const char *cert_path,
                                  const char *key_path, const char *password) {
   if (!ctx || !cert_path || !key_path) { return false; }
   auto wctx = static_cast<impl::WolfSSLContext *>(ctx);
+  impl::free_ecc_cache_at_thread_exit();
 
   // Load certificate file
   int ret =
@@ -24701,6 +24715,7 @@ inline TlsError connect(session_t session) {
   }
 
   auto wsession = static_cast<impl::WolfSSLSession *>(session);
+  impl::free_ecc_cache_at_thread_exit();
   int ret = wolfSSL_connect(wsession->ssl);
 
   if (ret == SSL_SUCCESS) {
@@ -24723,6 +24738,7 @@ inline TlsError accept(session_t session) {
   }
 
   auto wsession = static_cast<impl::WolfSSLSession *>(session);
+  impl::free_ecc_cache_at_thread_exit();
   int ret = wolfSSL_accept(wsession->ssl);
 
   if (ret == SSL_SUCCESS) {
@@ -24750,6 +24766,7 @@ inline bool connect_nonblocking(session_t session, socket_t sock,
   }
 
   auto wsession = static_cast<impl::WolfSSLSession *>(session);
+  impl::free_ecc_cache_at_thread_exit();
 
   // Set socket to non-blocking mode
   detail::set_nonblocking(sock, true);
@@ -24794,6 +24811,7 @@ inline bool accept_nonblocking(session_t session, socket_t sock,
   }
 
   auto wsession = static_cast<impl::WolfSSLSession *>(session);
+  impl::free_ecc_cache_at_thread_exit();
 
   // Set socket to non-blocking mode
   detail::set_nonblocking(sock, true);
