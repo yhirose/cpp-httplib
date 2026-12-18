@@ -90,7 +90,7 @@ If the server sends a `retry:` field, that takes precedence.
 
 `SSEClient` tracks the `id` of each received event internally and sends it back as `Last-Event-ID` on reconnect. As long as the server sends events with `id:`, this all works automatically.
 
-An empty `id:` clears the stored id. An `id:` that can't be sent as a header value (one with NUL or other control characters, or with leading or trailing whitespace) is ignored, and the previous id stays.
+An empty `id:` clears the stored id. An `id:` that can't be sent as a header value (one with NUL or other control characters, with leading or trailing whitespace, or too long for the header line to fit `CPPHTTPLIB_HEADER_MAX_LENGTH`) is ignored, and the previous id stays.
 
 ```cpp
 std::cout << "last id: " << sse.last_event_id() << std::endl;

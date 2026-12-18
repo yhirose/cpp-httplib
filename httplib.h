@@ -5467,9 +5467,12 @@ inline void SSEParser::parse_line(const std::string &line) {
     msg_.data += value;
     has_data_ = true;
   } else if (field == "id") {
-    // An id that cannot be sent back as Last-Event-ID is ignored. Empty id is
-    // valid (clears the last event ID)
-    if (fields::is_field_value(value)) {
+    // An id that cannot be sent back as Last-Event-ID is ignored, including one
+    // that makes the header line longer than this library's server accepts.
+    // Empty id is valid (clears the last event ID)
+    constexpr auto line_overhead = str_len("Last-Event-ID: \r\n");
+    if (fields::is_field_value(value) &&
+        value.size() + line_overhead <= CPPHTTPLIB_HEADER_MAX_LENGTH) {
       msg_.id = value;
       has_id_ = true;
     }

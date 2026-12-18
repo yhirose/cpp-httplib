@@ -29654,6 +29654,15 @@ TEST(SSEParserTest, UnsendableEventIdIgnored) {
   EXPECT_EQ(r.ids, std::vector<std::string>{"42"});
 }
 
+TEST(SSEParserTest, OverlongEventIdIgnored) {
+  // The longest id whose Last-Event-ID line fits CPPHTTPLIB_HEADER_MAX_LENGTH
+  std::string longest(CPPHTTPLIB_HEADER_MAX_LENGTH -
+                          detail::str_len("Last-Event-ID: \r\n"),
+                      'a');
+  auto r = sse_parse("id: " + longest + "\n\nid: " + longest + "b\n\n");
+  EXPECT_EQ(r.ids, std::vector<std::string>{longest});
+}
+
 TEST(SSEParserTest, RetryDigitsOnly) {
   auto r = sse_parse("retry: 1000\n");
   EXPECT_EQ(r.retries, std::vector<int>{1000});
