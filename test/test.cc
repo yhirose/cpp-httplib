@@ -12808,6 +12808,38 @@ TEST(ServerResponseSplittingTest, ResponseHeaderCRLFInjection) {
   }
 }
 
+TEST(StatusMessageTest, UnknownCode) {
+  EXPECT_STREQ("", status_message(488));
+  EXPECT_STREQ("Internal Server Error",
+               status_message(StatusCode::InternalServerError_500));
+}
+
+TEST(ReasonPhraseTest, StatusLine) {
+  Server svr;
+  svr.Get("/unknown", [](const Request &, Response &res) { res.status = 499; });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+  svr.wait_until_ready();
+
+  auto response_to = [&](const std::string &path) {
+    std::string res;
+    EXPECT_TRUE(send_request(5,
+                             "GET " + path + " HTTP/1.1\r\nHost: " + HOST +
+                                 "\r\nConnection: close\r\n\r\n",
+                             &res, port));
+    return res;
+  };
+
+  // RFC 9112 4: the space stays even when the reason phrase is empty.
+  EXPECT_EQ(0u, response_to("/unknown").find("HTTP/1.1 499 \r\n"));
+}
+
 // Forward declaration: in split builds split.py strips `inline` and moves the
 // definition into httplib.cc, so detail::write_request_line is not visible from
 // the public httplib.h. Re-declaring it here lets the tests link against the

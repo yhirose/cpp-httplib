@@ -2177,6 +2177,7 @@ void default_socket_options(socket_t sock);
 
 bool set_socket_opt(socket_t sock, int level, int optname, int optval);
 
+// Empty for a status code it doesn't know
 const char *status_message(int status);
 
 std::string to_string(Error error);
@@ -12773,8 +12774,8 @@ inline const char *status_message(int status) {
   case StatusCode::NetworkAuthenticationRequired_511:
     return "Network Authentication Required";
 
-  default:
   case StatusCode::InternalServerError_500: return "Internal Server Error";
+  default: return "";
   }
 }
 
