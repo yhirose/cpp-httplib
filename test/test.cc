@@ -29502,6 +29502,13 @@ TEST(SSEParserTest, SingleLineData) {
   EXPECT_EQ(r.events[0].event, "message");
 }
 
+TEST(SSEParserTest, FragmentedDataWithEmbeddedNull) {
+  auto r = sse_parse(std::vector<std::string>{
+      "data: ab", std::string("\0cd", 3), "\r", "\n\r", "\n"});
+  ASSERT_EQ(r.events.size(), 1u);
+  EXPECT_EQ(r.events[0].data, std::string("ab\0cd", 5));
+}
+
 TEST(SSEParserTest, MultiLineData) {
   auto r = sse_parse("data: line1\ndata: line2\ndata: line3\n\n");
   ASSERT_EQ(r.events.size(), 1u);

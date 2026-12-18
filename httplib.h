@@ -5390,18 +5390,15 @@ inline SSEParser::SSEParser(std::string last_event_id, EventHandler on_event,
 
 inline bool SSEParser::parse(const char *buf, size_t n) {
   // What is left in the buffer has no line ending
-  auto search_pos = buffer_.size();
+  const auto search_pos = buffer_.size();
   buffer_.append(buf, n);
 
   // A line ends with \r\n, \n or \r per the SSE spec
   size_t line_start = 0;
-  size_t eol_pos;
-
-  while ((eol_pos = buffer_.find_first_of("\r\n", search_pos)) !=
-         std::string::npos) {
+  for (auto eol_pos = search_pos; eol_pos < buffer_.size(); ++eol_pos) {
+    if (buffer_[eol_pos] != '\r' && buffer_[eol_pos] != '\n') { continue; }
     auto line = buffer_.substr(line_start, eol_pos - line_start);
     line_start = eol_pos + 1;
-    search_pos = line_start;
 
     // The \n of a \r\n may arrive in a later chunk than its \r
     auto is_lf_of_crlf = after_cr_ && line.empty() && buffer_[eol_pos] == '\n';
