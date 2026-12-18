@@ -25784,8 +25784,9 @@ inline void WebSocketClient::shutdown_and_close() {
   }
 }
 
-// The handshakes belong to establishing the connection, so an unset read
-// timeout leaves them bounded by the connection timeout instead of forever.
+// The handshakes (proxy CONNECT, TLS and the WebSocket upgrade) belong to
+// establishing the connection, so an unset read timeout leaves them bounded by
+// the connection timeout instead of forever.
 inline std::pair<time_t, time_t> WebSocketClient::handshake_timeout() const {
   if (read_timeout_sec_ == 0 && read_timeout_usec_ == 0) {
     return {connection_timeout_sec_, connection_timeout_usec_};
@@ -25907,12 +25908,22 @@ inline Result WebSocketClient::connect() {
   req.headers = headers_;
   prepare_default_headers(req);
 
+  // With no read timeout, messages wait forever. The upgrade belongs to
+  // establishing the connection, though, so it is bounded like the handshakes
+  // before it, and the stream only waits forever once it is done.
+  auto unbounded = read_timeout_sec_ == 0 && read_timeout_usec_ == 0;
+  if (unbounded) {
+    auto timeout = handshake_timeout();
+    strm->set_read_timeout(timeout.first, timeout.second);
+  }
+
   detail::WebSocketUpgradeResponse upgrade;
   if (!detail::perform_websocket_handshake(*strm, req, upgrade)) {
     shutdown_and_close();
     return Result{upgrade.error, upgrade.status, std::move(upgrade.headers)};
   }
   subprotocol_ = std::move(upgrade.selected_subprotocol);
+  if (unbounded) { strm->set_read_timeout(-1, 0); }
 
   impl::Options options;
   options.ping_interval_sec = websocket_ping_interval_sec_;
