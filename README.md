@@ -821,6 +821,10 @@ svr.Post("/content_receiver",
   });
 ```
 
+With one callback, `content_reader` receives the body as it is, whatever its
+`Content-Type`. With two, it parses `multipart/form-data`, and for any other
+body it returns `false` with `res.status` set to `415`.
+
 `content_reader` reads the body once per request; a second call returns `false`.
 When a callback returns `false`, reading stops, `content_reader` returns `false`,
 and `res.status` is set to `400` unless the handler sets another status. The

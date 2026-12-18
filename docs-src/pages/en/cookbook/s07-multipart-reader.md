@@ -36,7 +36,7 @@ svr.Post("/upload",
   });
 ```
 
-The `content_reader` has two call shapes. For multipart data, pass two callbacks (one for headers, one for body). For plain bodies, pass just one.
+The `content_reader` has two call shapes. For multipart data, pass two callbacks (one for headers, one for body). For plain bodies, pass just one. The one-callback form receives the body as it is, even a multipart one. The two-callback form returns `false` for a body that is not multipart, with the status set to 415.
 
 ## Write directly to disk
 

@@ -10900,6 +10900,56 @@ TEST_F(ServerTest, PatchContentReceiver) {
   ASSERT_EQ("content", res->body);
 }
 
+// The client picks the Content-Type, so it must not pick which callbacks the
+// server calls: the ones the handler did not pass are empty.
+TEST(ContentReaderTest, ContentTypeDoesNotChooseCallbacks) {
+  Server svr;
+  svr.Post("/plain", [](const Request &, Response &res,
+                        const ContentReader &content_reader) {
+    std::string body;
+    content_reader([&](const char *data, size_t data_length) {
+      body.append(data, data_length);
+      return true;
+    });
+    res.set_content(body, "text/plain");
+  });
+  svr.Post("/form", [](const Request &, Response &,
+                       const ContentReader &content_reader) {
+    auto called = false;
+    auto ok =
+        content_reader([&](const FormData &) { return called = true; },
+                       [&](const char *, size_t) { return called = true; });
+    EXPECT_FALSE(ok);
+    EXPECT_FALSE(called);
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  std::string multipart = "--B\r\n"
+                          "Content-Disposition: form-data; name=\"a\"\r\n"
+                          "\r\n"
+                          "x\r\n"
+                          "--B--\r\n";
+
+  // A multipart body reaches a plain receiver as it is
+  auto res = cli.Post("/plain", multipart, "multipart/form-data; boundary=B");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ(multipart, res->body);
+
+  // A form data reader cannot read a body that is not multipart
+  res = cli.Post("/form", "x", "text/plain");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::UnsupportedMediaType_415, res->status);
+}
+
 template <typename ClientType>
 void TestWithHeadersAndContentReceiver(
     ClientType &cli,

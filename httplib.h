@@ -15808,7 +15808,10 @@ inline bool Server::read_content_core(
   detail::FormDataParser multipart_form_data_parser;
   ContentReceiverWithProgress out;
 
-  if (req.is_multipart_form_data()) {
+  // The Content-Type is up to the client, so the callbacks the handler passed
+  // decide how the body is read.
+  auto parse_multipart = multipart_header && req.is_multipart_form_data();
+  if (parse_multipart) {
     const auto &content_type = req.get_header_value("Content-Type");
     std::string boundary;
     if (!detail::parse_multipart_boundary(content_type, boundary)) {
@@ -15833,6 +15836,12 @@ inline bool Server::read_content_core(
     return true;
   }
 
+  if (!parse_multipart && !receiver) {
+    res.status = StatusCode::UnsupportedMediaType_415;
+    output_error_log(Error::MultipartParsing, &req);
+    return false;
+  }
+
   // A second read would start where the first one stopped, or in the next
   // request.
   if (req.body_read_started_) { return false; }
@@ -15854,12 +15863,10 @@ inline bool Server::read_content_core(
 
   req.body_consumed_ = true;
 
-  if (req.is_multipart_form_data()) {
-    if (!multipart_form_data_parser.is_valid()) {
-      res.status = StatusCode::BadRequest_400;
-      output_error_log(Error::MultipartParsing, &req);
-      return false;
-    }
+  if (parse_multipart && !multipart_form_data_parser.is_valid()) {
+    res.status = StatusCode::BadRequest_400;
+    output_error_log(Error::MultipartParsing, &req);
+    return false;
   }
 
   return true;
