@@ -10003,11 +10003,16 @@ inline ssize_t write_request_line(Stream &strm, const std::string &method,
   return strm.write(s.data(), s.size());
 }
 
-inline ssize_t write_response_line(Stream &strm, int status) {
+inline ssize_t write_response_line(Stream &strm, int status,
+                                   const std::string &reason = std::string()) {
   std::string s = "HTTP/1.1 ";
   s += std::to_string(status);
   s += ' ';
-  s += httplib::status_message(status);
+  if (reason.empty()) {
+    s += httplib::status_message(status);
+  } else {
+    s += reason;
+  }
   s += "\r\n";
   return strm.write(s.data(), s.size());
 }
@@ -11631,6 +11636,13 @@ inline bool is_field_valid(const std::string &name, const std::string &value) {
 // characters (incl. bare CR). obs-text (raw UTF-8) is allowed.
 inline bool is_request_target(const std::string &s) {
   return std::all_of(s.begin(), s.end(), is_field_vchar);
+}
+
+// RFC 9112 §4: reason-phrase = 1*( HTAB / SP / VCHAR / obs-text )
+inline bool is_reason_phrase(const std::string &s) {
+  return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) {
+    return c == '\t' || c == ' ' || is_field_vchar(c);
+  });
 }
 
 // RFC 9110 §7.2: the bytes of uri-host [ ":" port ], i.e. unreserved,
@@ -13398,6 +13410,11 @@ inline void clear_content_provider(Response &res) {
 inline void clear_content(Response &res) {
   res.body.clear();
   clear_content_provider(res);
+}
+
+inline void replace_status(Response &res, int status) {
+  res.status = status;
+  res.reason.clear();
 }
 
 // The Content-Type of the old content goes with it.
@@ -15603,8 +15620,11 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
   }
 
   // Response line and headers
+  if (!detail::fields::is_reason_phrase(res.reason)) { res.reason.clear(); }
   detail::BufferStream bstrm;
-  if (!detail::write_response_line(bstrm, res.status)) { return false; }
+  if (!detail::write_response_line(bstrm, res.status, res.reason)) {
+    return false;
+  }
   if (header_writer_(bstrm, res.headers) <= 0) { return false; }
 
   // Combine a small body with the headers so the whole response leaves in a
@@ -16168,7 +16188,7 @@ inline bool Server::accept_loop(TaskQueue &task_queue) {
 // Call from a catch block. The response is a 500 unless the exception handler
 // sets another status. Returns whether the exception handler ran.
 inline bool Server::handle_exception(Request &req, Response &res) {
-  res.status = StatusCode::InternalServerError_500;
+  detail::replace_status(res, StatusCode::InternalServerError_500);
   if (!exception_handler_) { return false; }
   exception_handler_(req, res, std::current_exception());
   return true;
@@ -16251,7 +16271,7 @@ inline bool Server::routing(Request &req, Response &res, Stream &strm,
         if (content_reader_payload_too_large) {
           // Enforce the limit: override any status the handler may have set
           // and return false so the error path sends a plain 413 response.
-          res.status = StatusCode::PayloadTooLarge_413;
+          detail::replace_status(res, StatusCode::PayloadTooLarge_413);
           detail::clear_content(res);
           return false;
         }
@@ -16894,7 +16914,7 @@ Server::process_request(Stream &strm, const std::string &remote_addr,
       const auto &path = res.file_content_path_;
       auto mm = std::make_shared<detail::mmap>(path.c_str());
       if (!mm->is_open()) {
-        res.status = StatusCode::NotFound_404;
+        detail::replace_status(res, StatusCode::NotFound_404);
         output_error_log(Error::OpenFile, &req);
         file_open_error = true;
       } else {
@@ -16918,7 +16938,7 @@ Server::process_request(Stream &strm, const std::string &remote_addr,
       ret = write_response(strm, close_after_response, req, res);
     } else if (detail::range_error(req, res)) {
       detail::clear_content(res);
-      res.status = StatusCode::RangeNotSatisfiable_416;
+      detail::replace_status(res, StatusCode::RangeNotSatisfiable_416);
       ret = write_response(strm, close_after_response, req, res);
     } else {
       ret = write_response_with_content(strm, close_after_response, req, res);

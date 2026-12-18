@@ -36,7 +36,7 @@ int main() {
 }
 ```
 
-Handlers take `(const Request&, Response&)`. Use `res.set_content()` to set the body and Content-Type, and `res.status` for the status code. `listen()` starts the server and blocks.
+Handlers take `(const Request&, Response&)`. Use `res.set_content()` to set the body and Content-Type, and `res.status` for the status code. To change the reason phrase of the status line, set `res.reason`. `listen()` starts the server and blocks.
 
 ## Read query parameters
 

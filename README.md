@@ -516,6 +516,19 @@ svr.set_error_logger([](const httplib::Error& err, const httplib::Request* req) 
 });
 ```
 
+### Reason phrase
+
+`res.reason` sets the reason phrase of the status line. Left empty, the server sends the standard phrase for the status, or none for a status it doesn't know.
+
+```cpp
+svr.Get("/legacy", [](const auto& req, auto& res) {
+  res.status = 488;
+  res.reason = "Not Acceptable Here";
+});
+```
+
+A phrase with a control character other than tab, such as CR or LF, is ignored. When the server replaces the status after the handler, for example with a 500 for an exception, the handler's phrase is dropped too.
+
 ### Error handler
 
 ```cpp

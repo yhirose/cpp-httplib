@@ -36,7 +36,7 @@ int main() {
 }
 ```
 
-ハンドラは`(const Request&, Response&)`の2引数を受け取ります。`res.set_content()`でレスポンスボディとContent-Typeを設定し、`res.status`でステータスコードを指定します。`listen()`を呼ぶとサーバーが起動し、ブロックされます。
+ハンドラは`(const Request&, Response&)`の2引数を受け取ります。`res.set_content()`でレスポンスボディとContent-Typeを設定し、`res.status`でステータスコードを指定します。ステータス行の理由句を変えたいときは`res.reason`に入れます。`listen()`を呼ぶとサーバーが起動し、ブロックされます。
 
 ## クエリパラメーターを取得する
 

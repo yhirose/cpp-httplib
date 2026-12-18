@@ -12816,7 +12816,24 @@ TEST(StatusMessageTest, UnknownCode) {
 
 TEST(ReasonPhraseTest, StatusLine) {
   Server svr;
+  svr.Get("/custom", [](const Request &, Response &res) {
+    res.status = 488;
+    res.reason = "SOMETHING HAPPENED";
+  });
   svr.Get("/unknown", [](const Request &, Response &res) { res.status = 499; });
+  svr.Get("/crlf", [](const Request &, Response &res) {
+    res.status = StatusCode::Forbidden_403;
+    res.reason = "Bad\r\nInjected: pwned";
+  });
+  svr.Get("/ctl", [](const Request &, Response &res) {
+    res.status = StatusCode::Forbidden_403;
+    res.reason = "Bad\x01";
+  });
+
+  std::string logged_reason = "unset";
+  svr.set_logger([&](const Request &req, const Response &res) {
+    if (req.path == "/crlf") { logged_reason = res.reason; }
+  });
 
   auto port = svr.bind_to_any_port(HOST);
   thread t = thread([&] { svr.listen_after_bind(); });
@@ -12836,8 +12853,83 @@ TEST(ReasonPhraseTest, StatusLine) {
     return res;
   };
 
+  EXPECT_EQ(0u,
+            response_to("/custom").find("HTTP/1.1 488 SOMETHING HAPPENED\r\n"));
+
   // RFC 9112 4: the space stays even when the reason phrase is empty.
   EXPECT_EQ(0u, response_to("/unknown").find("HTTP/1.1 499 \r\n"));
+
+  // A phrase the status line cannot carry gives way to the standard one.
+  auto crlf = response_to("/crlf");
+  EXPECT_EQ(0u, crlf.find("HTTP/1.1 403 Forbidden\r\n"));
+  EXPECT_EQ(std::string::npos, crlf.find("Injected"));
+  EXPECT_EQ("", logged_reason);
+  EXPECT_EQ(0u, response_to("/ctl").find("HTTP/1.1 403 Forbidden\r\n"));
+}
+
+// A status the server puts in place of the handler's drops the handler's
+// reason phrase.
+TEST(ReasonPhraseTest, DroppedWhenServerReplacesStatus) {
+  Server svr;
+  svr.set_payload_max_length(8);
+#ifndef CPPHTTPLIB_NO_EXCEPTIONS
+  svr.Get("/throw", [](const Request &, Response &res) {
+    res.status = 488;
+    res.reason = "Handler's";
+    throw std::runtime_error("x");
+  });
+#endif
+  svr.Get("/missing-file", [](const Request &, Response &res) {
+    res.reason = "Handler's";
+    res.set_file_content("./no-such-file");
+  });
+  svr.Get("/range", [](const Request &, Response &res) {
+    res.reason = "Handler's";
+    res.set_content("abc", "text/plain");
+  });
+  svr.Post("/too-large", [](const Request &, Response &res,
+                            const ContentReader &content_reader) {
+    res.reason = "Handler's";
+    content_reader([](const char *, size_t) { return true; });
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+
+#ifndef CPPHTTPLIB_NO_EXCEPTIONS
+  {
+    auto res = cli.Get("/throw");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(StatusCode::InternalServerError_500, res->status);
+    EXPECT_EQ("Internal Server Error", res->reason);
+  }
+#endif
+  {
+    auto res = cli.Get("/missing-file");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(StatusCode::NotFound_404, res->status);
+    EXPECT_EQ("Not Found", res->reason);
+  }
+  {
+    auto res = cli.Get("/range", Headers{make_range_header({{10, 20}})});
+    ASSERT_TRUE(res);
+    EXPECT_EQ(StatusCode::RangeNotSatisfiable_416, res->status);
+    EXPECT_EQ("Range Not Satisfiable", res->reason);
+  }
+  {
+    auto res = cli.Post("/too-large", "0123456789", "text/plain");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(StatusCode::PayloadTooLarge_413, res->status);
+    EXPECT_EQ("Payload Too Large", res->reason);
+  }
 }
 
 // Forward declaration: in split builds split.py strips `inline` and moves the
