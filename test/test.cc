@@ -35270,21 +35270,6 @@ TEST(NoProxyTest, IPv4LiteralExactMatch) {
   EXPECT_EQ(1, s.target_hits());
 }
 
-TEST(NoProxyTest, IPv4LiteralMatchesOtherSpellings) {
-  ProxyAndTargetServers s;
-  for (auto host : {"127.1", "2130706433", "0x7f000001", "017700000001",
-                    "127.000.000.001"}) {
-    Client cli(host, s.target_port());
-    cli.set_proxy("127.0.0.1", s.proxy_port());
-    cli.set_no_proxy({"127.0.0.1"});
-
-    auto proxy_hits = s.proxy_hits();
-    auto res = cli.Get("/");
-    ASSERT_TRUE(res) << host << ": " << to_string(res.error());
-    EXPECT_EQ(proxy_hits, s.proxy_hits()) << host;
-  }
-}
-
 TEST(NoProxyTest, IPv6LiteralExactMatchAcrossEquivalentForms) {
   ProxyAndTargetServers s;
   Client cli("0:0:0:0:0:0:0:1", s.target_port());

@@ -67,7 +67,7 @@ Each entry is one of:
 - a single IP literal (e.g. `192.168.1.1`, `::1`)
 - a CIDR block (e.g. `10.0.0.0/8`, `fe80::/10`)
 
-Hostname matching is case-insensitive and uses a dot-boundary rule, so an entry of `example.com` does **not** match `evilexample.com`. A target written as a numeric address is read the way the connection resolves it, so an entry of `127.0.0.1` also matches spellings such as `127.1` or `2130706433`. An entry is taken as an IP address only in the standard notation; an entry such as `127.1` is a hostname, and matches no numeric target, not even `127.1`. When an entry matches, the `Proxy-Authorization` header is suppressed as well.
+Hostname matching is case-insensitive and uses a dot-boundary rule, so an entry of `example.com` does **not** match `evilexample.com`. IP and CIDR entries match only a target written in the standard notation. A target in another numeric spelling, such as `127.1` or `2130706433`, is compared as a hostname, so it does not match `127.0.0.1` and goes through the proxy. When an entry matches, the `Proxy-Authorization` header is suppressed as well.
 
 Malformed entries are silently dropped. Port-specific entries such as `example.com:8080` are not supported (cpp-httplib's other host-keyed APIs are also keyed on hostname only).
 

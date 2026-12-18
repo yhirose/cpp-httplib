@@ -14388,25 +14388,16 @@ inline NormalizedTarget normalize_target(const std::string &host) {
 
   t.hostname = case_ignore::to_lower(h);
 
-  // Read a numeric host as the connection will, so that a spelling such as
-  // "127.1" or "2130706433" is the address it connects to
-  struct addrinfo hints{};
-  hints.ai_flags = AI_NUMERICHOST;
-  struct addrinfo *res = nullptr;
-  if (!t.hostname.empty() &&
-      getaddrinfo(t.hostname.c_str(), nullptr, &hints, &res) == 0) {
-    if (res->ai_family == AF_INET) {
-      const auto &addr =
-          reinterpret_cast<sockaddr_in *>(res->ai_addr)->sin_addr;
+  if (!t.hostname.empty()) {
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET, t.hostname.c_str(), &v4) == 1) {
       t.is_ipv4 = true;
-      std::memcpy(t.ip.data(), &addr, sizeof(addr));
-    } else if (res->ai_family == AF_INET6) {
-      const auto &addr =
-          reinterpret_cast<sockaddr_in6 *>(res->ai_addr)->sin6_addr;
+      std::memcpy(t.ip.data(), &v4, sizeof(v4));
+    } else if (inet_pton(AF_INET6, t.hostname.c_str(), &v6) == 1) {
       t.is_ipv6 = true;
-      std::memcpy(t.ip.data(), &addr, sizeof(addr));
+      std::memcpy(t.ip.data(), &v6, sizeof(v6));
     }
-    freeaddrinfo(res);
   }
   return t;
 }
