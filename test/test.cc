@@ -33745,6 +33745,26 @@ TEST(WebSocketTest, FailsABadFrameWithACloseStatus) {
   }
 }
 
+// Reads an upgrade request and returns the response accepting it
+static std::string upgrade_response_for(socket_t sock) {
+  std::string req;
+  char c;
+  while (req.find("\r\n\r\n") == std::string::npos &&
+         ::recv(sock, &c, 1, 0) == 1) {
+    req += c;
+  }
+  const std::string field = "Sec-WebSocket-Key: ";
+  auto pos = req.find(field);
+  if (pos == std::string::npos) { return std::string(); }
+  pos += field.size();
+  auto key = req.substr(pos, req.find("\r\n", pos) - pos);
+  return "HTTP/1.1 101 Switching Protocols\r\n"
+         "Upgrade: websocket\r\n"
+         "Connection: Upgrade\r\n"
+         "Sec-WebSocket-Accept: " +
+         detail::websocket_accept_key(key) + "\r\n\r\n";
+}
+
 TEST(WebSocketTest, ClientFailsAMaskedFrameWithProtocolError) {
   SilentListener listener;
   ASSERT_NE(INVALID_SOCKET, listener.sock);
@@ -33755,31 +33775,14 @@ TEST(WebSocketTest, ClientFailsAMaskedFrameWithProtocolError) {
   std::thread peer([&]() {
     auto sock = listener.accept();
     if (sock == INVALID_SOCKET) { return; }
-    std::string req;
-    char c;
-    while (req.find("\r\n\r\n") == std::string::npos &&
-           ::recv(sock, &c, 1, 0) == 1) {
-      req += c;
-    }
-    const std::string field = "Sec-WebSocket-Key: ";
-    auto pos = req.find(field);
-    if (pos != std::string::npos) {
-      pos += field.size();
-      auto key = req.substr(pos, req.find("\r\n", pos) - pos);
-      auto res = "HTTP/1.1 101 Switching Protocols\r\n"
-                 "Upgrade: websocket\r\n"
-                 "Connection: Upgrade\r\n"
-                 "Sec-WebSocket-Accept: " +
-                 detail::websocket_accept_key(key) + "\r\n\r\n" +
-                 masked_frame(0x81, "a");
-      detail::send_socket(sock, res.data(), res.size(), 0);
-      // FIN + Close, masked with a length of 2, the mask key, the code
-      char buf[256];
-      while (reply.size() < 8) {
-        auto n = ::recv(sock, buf, sizeof(buf), 0);
-        if (n <= 0) { break; }
-        reply.append(buf, static_cast<size_t>(n));
-      }
+    auto res = upgrade_response_for(sock) + masked_frame(0x81, "a");
+    detail::send_socket(sock, res.data(), res.size(), 0);
+    // FIN + Close, masked with a length of 2, the mask key, the code
+    char buf[256];
+    while (reply.size() < 8) {
+      auto n = ::recv(sock, buf, sizeof(buf), 0);
+      if (n <= 0) { break; }
+      reply.append(buf, static_cast<size_t>(n));
     }
     detail::close_socket(sock);
   });
@@ -33805,47 +33808,15 @@ TEST(WebSocketTest, ClientFailsAMaskedFrameWithProtocolError) {
   EXPECT_EQ(std::string("\x03\xea"), payload);
 }
 
-// Reads the upgrade request and, if `answer`, accepts it and sends `frame`
-// after `delay`. Then waits for the client to close.
-static void answer_upgrade_later(const SilentListener &listener,
-                                 std::chrono::milliseconds delay,
-                                 const std::string &frame, bool answer = true) {
-  auto sock = listener.accept();
-  if (sock == INVALID_SOCKET) { return; }
-  std::string req;
-  char c;
-  while (req.find("\r\n\r\n") == std::string::npos &&
-         ::recv(sock, &c, 1, 0) == 1) {
-    req += c;
-  }
-  if (answer) {
-    const std::string field = "Sec-WebSocket-Key: ";
-    auto pos = req.find(field);
-    if (pos != std::string::npos) {
-      pos += field.size();
-      auto key = req.substr(pos, req.find("\r\n", pos) - pos);
-      auto res = "HTTP/1.1 101 Switching Protocols\r\n"
-                 "Upgrade: websocket\r\n"
-                 "Connection: Upgrade\r\n"
-                 "Sec-WebSocket-Accept: " +
-                 detail::websocket_accept_key(key) + "\r\n\r\n";
-      detail::send_socket(sock, res.data(), res.size(), 0);
-      std::this_thread::sleep_for(delay);
-      detail::send_socket(sock, frame.data(), frame.size(), 0);
-    }
-  }
-  // Until the client closes, or long enough to show it would wait forever
-  detail::select_read(sock, 5, 0);
-  detail::close_socket(sock);
-}
-
-// With no read timeout, the upgrade is bounded by the connection timeout like
-// the proxy CONNECT and TLS handshakes, not left to wait forever
 TEST(WebSocketTest, UnansweredUpgradeIsBoundedByTheConnectionTimeout) {
   SilentListener listener;
   ASSERT_NE(INVALID_SOCKET, listener.sock);
   std::thread peer([&]() {
-    answer_upgrade_later(listener, std::chrono::milliseconds(0), "", false);
+    auto sock = listener.accept();
+    if (sock == INVALID_SOCKET) { return; }
+    upgrade_response_for(sock); // read the request, but never answer it
+    detail::select_read(sock, 5, 0);
+    detail::close_socket(sock);
   });
 
   ws::WebSocketClient client("ws://127.0.0.1:" + std::to_string(listener.port) +
@@ -33865,13 +33836,19 @@ TEST(WebSocketTest, UnansweredUpgradeIsBoundedByTheConnectionTimeout) {
   EXPECT_LT(elapsed, 3000);
 }
 
-// The bound is only for the upgrade: messages still wait forever
 TEST(WebSocketTest, MessagesStillWaitForeverAfterABoundedUpgrade) {
   SilentListener listener;
   ASSERT_NE(INVALID_SOCKET, listener.sock);
   std::thread peer([&]() {
-    answer_upgrade_later(listener, std::chrono::milliseconds(800),
-                         std::string("\x81\x02hi", 4));
+    auto sock = listener.accept();
+    if (sock == INVALID_SOCKET) { return; }
+    auto res = upgrade_response_for(sock);
+    detail::send_socket(sock, res.data(), res.size(), 0);
+    // Longer than the connection timeout
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    detail::send_socket(sock, "\x81\x02hi", 4, 0);
+    detail::select_read(sock, 5, 0);
+    detail::close_socket(sock);
   });
 
   ws::WebSocketClient client("ws://127.0.0.1:" + std::to_string(listener.port) +

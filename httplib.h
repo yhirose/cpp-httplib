@@ -25784,9 +25784,8 @@ inline void WebSocketClient::shutdown_and_close() {
   }
 }
 
-// The handshakes (proxy CONNECT, TLS and the WebSocket upgrade) belong to
-// establishing the connection, so an unset read timeout leaves them bounded by
-// the connection timeout instead of forever.
+// Without a read timeout, the proxy CONNECT, TLS and upgrade handshakes are
+// bounded by the connection timeout
 inline std::pair<time_t, time_t> WebSocketClient::handshake_timeout() const {
   if (read_timeout_sec_ == 0 && read_timeout_usec_ == 0) {
     return {connection_timeout_sec_, connection_timeout_usec_};
@@ -25797,12 +25796,7 @@ inline std::pair<time_t, time_t> WebSocketClient::handshake_timeout() const {
 inline bool WebSocketClient::create_stream(std::unique_ptr<Stream> &strm,
                                            Error &error, int &ssl_error,
                                            uint64_t &ssl_backend_error) {
-  // A read timeout of 0 means "wait forever", the way SO_RCVTIMEO reads it.
-  // The streams wait with poll(), where 0 instead means "return immediately",
-  // so they are given the negative poll uses for an unbounded wait.
-  auto unbounded = read_timeout_sec_ == 0 && read_timeout_usec_ == 0;
-  time_t strm_read_sec = unbounded ? -1 : read_timeout_sec_;
-  time_t strm_read_usec = unbounded ? 0 : read_timeout_usec_;
+  auto timeout = handshake_timeout();
 #ifdef CPPHTTPLIB_SSL_ENABLED
   if (is_ssl_) {
     // A plain flag rather than SSLClient::load_certs()'s call_once: connect()
@@ -25826,7 +25820,6 @@ inline bool WebSocketClient::create_stream(std::unique_ptr<Stream> &strm,
     options.server_certificate_verifier_set = server_certificate_verifier_set_;
 #endif
 
-    auto timeout = handshake_timeout();
     detail::ClientTlsSessionError tls_error;
     if (!detail::setup_client_tls_session(host_, tls_ctx_, tls_session_, sock_,
                                           server_certificate_verification_,
@@ -25839,7 +25832,7 @@ inline bool WebSocketClient::create_stream(std::unique_ptr<Stream> &strm,
     }
 
     strm = std::unique_ptr<Stream>(new detail::WebSocketSSLStream(
-        sock_, tls_session_, strm_read_sec, strm_read_usec, write_timeout_sec_,
+        sock_, tls_session_, timeout.first, timeout.second, write_timeout_sec_,
         write_timeout_usec_));
     return true;
   }
@@ -25849,7 +25842,7 @@ inline bool WebSocketClient::create_stream(std::unique_ptr<Stream> &strm,
   (void)ssl_backend_error;
 #endif
   strm = std::unique_ptr<Stream>(
-      new detail::SocketStream(sock_, strm_read_sec, strm_read_usec,
+      new detail::SocketStream(sock_, timeout.first, timeout.second,
                                write_timeout_sec_, write_timeout_usec_));
   return true;
 }
@@ -25908,20 +25901,12 @@ inline Result WebSocketClient::connect() {
   req.headers = headers_;
   prepare_default_headers(req);
 
-  // Bound the upgrade like the other handshakes; messages wait forever after.
-  auto unbounded = read_timeout_sec_ == 0 && read_timeout_usec_ == 0;
-  if (unbounded) {
-    auto timeout = handshake_timeout();
-    strm->set_read_timeout(timeout.first, timeout.second);
-  }
-
   detail::WebSocketUpgradeResponse upgrade;
   if (!detail::perform_websocket_handshake(*strm, req, upgrade)) {
     shutdown_and_close();
     return Result{upgrade.error, upgrade.status, std::move(upgrade.headers)};
   }
   subprotocol_ = std::move(upgrade.selected_subprotocol);
-  if (unbounded) { strm->set_read_timeout(-1, 0); }
 
   impl::Options options;
   options.ping_interval_sec = websocket_ping_interval_sec_;
@@ -25929,8 +25914,9 @@ inline Result WebSocketClient::connect() {
   options.max_message_length = websocket_max_message_length_;
   ws_ = std::unique_ptr<WebSocket>(
       new WebSocket(std::move(strm), req, false, options));
-  // The stream was created with the timeout already; tell the WebSocket
-  // whether it came from the caller, so read() knows to report it as Timeout.
+  // Replace the handshake timeout. The setter marks it as set by the caller, so
+  // the flag must follow.
+  ws_->set_read_timeout(read_timeout_sec_, read_timeout_usec_);
   ws_->read_timeout_set_ = read_timeout_set_;
   return Result{Error::Success, upgrade.status, std::move(upgrade.headers)};
 }
