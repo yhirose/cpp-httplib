@@ -15475,6 +15475,65 @@ TEST(DataSinkTest, DoneWithTrailerFallsBackToDone) {
   EXPECT_EQ(1, done_count);
 }
 
+TEST(DataSinkTest, StreamWritesSingleCharacters) {
+  // put(), std::endl and, with libstdc++, `<< '\n'` hand the stream buffer
+  // one character through overflow(), not xsputn().
+  DataSink sink;
+
+  std::string written;
+  sink.write = [&](const char *data, size_t data_len) {
+    written.append(data, data_len);
+    return true;
+  };
+
+  sink.os << "line1" << '\n';
+  sink.os << "line2" << std::endl;
+  sink.os.put('x');
+  sink.os << 'y' << "z";
+
+  EXPECT_TRUE(sink.os.good());
+  EXPECT_EQ("line1\nline2\nxyz", written);
+}
+
+TEST(DataSinkTest, StreamSingleCharacterWriteFailureSetsBadbit) {
+  DataSink sink;
+  sink.write = [](const char * /*data*/, size_t /*data_len*/) { return false; };
+
+  sink.os << '\n';
+  EXPECT_TRUE(sink.os.bad());
+}
+
+TEST(DataSinkTest, ChunkedProviderStreamsSingleCharacters) {
+  Server svr;
+
+  svr.Get("/", [](const Request & /*req*/, Response &res) {
+    res.set_chunked_content_provider("text/plain",
+                                     [](size_t /*offset*/, DataSink &sink) {
+                                       sink.os << "line1" << '\n';
+                                       sink.os << "line2" << '\n';
+                                       sink.done();
+                                       return true;
+                                     });
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto listen_thread = std::thread([&svr]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    listen_thread.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  auto res = cli.Get("/");
+
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("line1\nline2\n", res->body);
+}
+
 TEST(DataSinkTest, LengthFramedProviderMayCallDoneAfterWritingEverything) {
   Server svr;
 
