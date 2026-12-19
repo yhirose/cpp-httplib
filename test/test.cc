@@ -33805,6 +33805,90 @@ TEST(WebSocketTest, ClientFailsAMaskedFrameWithProtocolError) {
   EXPECT_EQ(std::string("\x03\xea"), payload);
 }
 
+// Reads the upgrade request and, if `answer`, accepts it and sends `frame`
+// after `delay`. Then waits for the client to close.
+static void answer_upgrade_later(const SilentListener &listener,
+                                 std::chrono::milliseconds delay,
+                                 const std::string &frame, bool answer = true) {
+  auto sock = listener.accept();
+  if (sock == INVALID_SOCKET) { return; }
+  std::string req;
+  char c;
+  while (req.find("\r\n\r\n") == std::string::npos &&
+         ::recv(sock, &c, 1, 0) == 1) {
+    req += c;
+  }
+  if (answer) {
+    const std::string field = "Sec-WebSocket-Key: ";
+    auto pos = req.find(field);
+    if (pos != std::string::npos) {
+      pos += field.size();
+      auto key = req.substr(pos, req.find("\r\n", pos) - pos);
+      auto res = "HTTP/1.1 101 Switching Protocols\r\n"
+                 "Upgrade: websocket\r\n"
+                 "Connection: Upgrade\r\n"
+                 "Sec-WebSocket-Accept: " +
+                 detail::websocket_accept_key(key) + "\r\n\r\n";
+      detail::send_socket(sock, res.data(), res.size(), 0);
+      std::this_thread::sleep_for(delay);
+      detail::send_socket(sock, frame.data(), frame.size(), 0);
+    }
+  }
+  // Until the client closes, or long enough to show it would wait forever
+  detail::select_read(sock, 5, 0);
+  detail::close_socket(sock);
+}
+
+// With no read timeout, the upgrade is bounded by the connection timeout like
+// the proxy CONNECT and TLS handshakes, not left to wait forever
+TEST(WebSocketTest, UnansweredUpgradeIsBoundedByTheConnectionTimeout) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+  std::thread peer([&]() {
+    answer_upgrade_later(listener, std::chrono::milliseconds(0), "", false);
+  });
+
+  ws::WebSocketClient client("ws://127.0.0.1:" + std::to_string(listener.port) +
+                             "/ws");
+  client.set_connection_timeout(std::chrono::milliseconds(200));
+
+  auto start = std::chrono::steady_clock::now();
+  auto res = client.connect();
+  auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - start)
+                     .count();
+  peer.join();
+
+  EXPECT_FALSE(res);
+  EXPECT_EQ(Error::Read, res.error());
+  EXPECT_FALSE(client.is_open());
+  EXPECT_LT(elapsed, 3000);
+}
+
+// The bound is only for the upgrade: messages still wait forever
+TEST(WebSocketTest, MessagesStillWaitForeverAfterABoundedUpgrade) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+  std::thread peer([&]() {
+    answer_upgrade_later(listener, std::chrono::milliseconds(800),
+                         std::string("\x81\x02hi", 4));
+  });
+
+  ws::WebSocketClient client("ws://127.0.0.1:" + std::to_string(listener.port) +
+                             "/ws");
+  client.set_connection_timeout(std::chrono::milliseconds(200));
+
+  auto connected = static_cast<bool>(client.connect());
+  std::string msg;
+  auto r = connected ? client.read(msg) : ws::Fail;
+  client.close();
+  peer.join();
+
+  ASSERT_TRUE(connected);
+  EXPECT_EQ(ws::ReadResult::Text, r);
+  EXPECT_EQ("hi", msg);
+}
+
 // What a handler sees of the peer's close once read() has failed
 TEST(WebSocketTest, HandlerSeesThePeersClose) {
   std::mutex m;
