@@ -1655,6 +1655,16 @@ private:
       return 0;
     }
 
+    // Single-character writes come here, not to xsputn()
+    int_type overflow(int_type ch) override {
+      if (traits_type::eq_int_type(ch, traits_type::eof())) {
+        return traits_type::not_eof(ch);
+      }
+      auto c = traits_type::to_char_type(ch);
+      if (sink_.write(&c, 1)) { return ch; }
+      return traits_type::eof();
+    }
+
   private:
     DataSink &sink_;
   };
