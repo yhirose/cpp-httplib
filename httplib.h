@@ -1655,8 +1655,7 @@ private:
       return 0;
     }
 
-    // put(), std::endl and, with libstdc++, `<< '\n'` write one character
-    // through sputc(), which comes here since there is no put area.
+    // Single-character writes come here, not to xsputn()
     int_type overflow(int_type ch) override {
       if (traits_type::eq_int_type(ch, traits_type::eof())) {
         return traits_type::not_eof(ch);

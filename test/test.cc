@@ -15476,8 +15476,6 @@ TEST(DataSinkTest, DoneWithTrailerFallsBackToDone) {
 }
 
 TEST(DataSinkTest, StreamWritesSingleCharacters) {
-  // put(), std::endl and, with libstdc++, `<< '\n'` hand the stream buffer
-  // one character through overflow(), not xsputn().
   DataSink sink;
 
   std::string written;
@@ -15510,7 +15508,7 @@ TEST(DataSinkTest, ChunkedProviderStreamsSingleCharacters) {
     res.set_chunked_content_provider("text/plain",
                                      [](size_t /*offset*/, DataSink &sink) {
                                        sink.os << "line1" << '\n';
-                                       sink.os << "line2" << '\n';
+                                       sink.os << "line2" << std::endl;
                                        sink.done();
                                        return true;
                                      });
