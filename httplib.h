@@ -25908,9 +25908,7 @@ inline Result WebSocketClient::connect() {
   req.headers = headers_;
   prepare_default_headers(req);
 
-  // With no read timeout, messages wait forever. The upgrade belongs to
-  // establishing the connection, though, so it is bounded like the handshakes
-  // before it, and the stream only waits forever once it is done.
+  // Bound the upgrade like the other handshakes; messages wait forever after.
   auto unbounded = read_timeout_sec_ == 0 && read_timeout_usec_ == 0;
   if (unbounded) {
     auto timeout = handshake_timeout();
