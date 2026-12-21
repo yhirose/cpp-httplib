@@ -1695,6 +1695,17 @@ TEST(SplitTest, ParseInvalidQueryTests) {
   }
 }
 
+TEST(ParseQueryTest, DecodesEachComponentOnce) {
+  Params params;
+  detail::parse_query_text(
+      "a%2Bb=one+two%2B%00%ZZ&plain=a+b&bare&unescaped=0123456789abcdef", params);
+  ASSERT_EQ(4u, params.size());
+  EXPECT_EQ("0123456789abcdef", params.find("unescaped")->second);
+  EXPECT_EQ(std::string("one two+\0%ZZ", 12), params.find("a+b")->second);
+  EXPECT_EQ("a b", params.find("plain")->second);
+  EXPECT_EQ("", params.find("bare")->second);
+}
+
 TEST(ParseQueryTest, ParseQueryString) {
   {
     std::string s = "key1=val1&key2=val2&key3=val3";

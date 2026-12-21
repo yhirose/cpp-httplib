@@ -10445,7 +10445,14 @@ inline void parse_query_text(const char *data, std::size_t size,
     divide_query_pair(b, e, key, val);
 
     if (!key.empty()) {
-      params.emplace(decode_query_component(key), decode_query_component(val));
+      // Most pairs need no decoding. Reuse the split strings instead of
+      // allocating and copying both components again.
+      const auto len = static_cast<size_t>(e - b);
+      if (!std::memchr(b, '%', len) && !std::memchr(b, '+', len)) {
+        params.emplace(std::move(key), std::move(val));
+      } else {
+        params.emplace(decode_query_component(key), decode_query_component(val));
+      }
     }
   });
 }
