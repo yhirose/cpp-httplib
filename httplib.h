@@ -2002,10 +2002,13 @@ struct Response {
   void set_file_content(const std::string &path);
 
   Response() = default;
-  Response(const Response &) = default;
-  Response &operator=(const Response &) = default;
-  Response(Response &&) = default;
-  Response &operator=(Response &&) = default;
+  // The resource releaser stays with one object: a copy doesn't take it, a
+  // move takes it from the source, and an assignment first releases the
+  // target's own resource.
+  Response(const Response &rhs);
+  Response &operator=(const Response &rhs);
+  Response(Response &&rhs);
+  Response &operator=(Response &&rhs);
   ~Response() {
     if (content_provider_resource_releaser_) {
       content_provider_resource_releaser_(content_provider_success_);
@@ -13500,6 +13503,53 @@ inline void set_framing_headers(const Request &req, Response &res,
 }
 
 } // namespace detail
+
+inline Response::Response(const Response &rhs)
+    : version(rhs.version), status(rhs.status), reason(rhs.reason),
+      headers(rhs.headers), trailers(rhs.trailers), body(rhs.body),
+      location(rhs.location), user_data(rhs.user_data),
+      content_length_(rhs.content_length_),
+      content_provider_(rhs.content_provider_),
+      is_chunked_content_provider_(rhs.is_chunked_content_provider_),
+      is_file_content_provider_(rhs.is_file_content_provider_),
+      content_provider_success_(rhs.content_provider_success_),
+      file_content_path_(rhs.file_content_path_),
+      file_content_content_type_(rhs.file_content_content_type_),
+      content_coding_(rhs.content_coding_) {}
+
+inline Response &Response::operator=(const Response &rhs) {
+  if (this != &rhs) { *this = Response(rhs); }
+  return *this;
+}
+
+inline Response::Response(Response &&rhs) { *this = std::move(rhs); }
+
+inline Response &Response::operator=(Response &&rhs) {
+  if (this == &rhs) { return *this; }
+
+  detail::clear_content_provider(*this);
+
+  version = std::move(rhs.version);
+  status = rhs.status;
+  reason = std::move(rhs.reason);
+  headers = std::move(rhs.headers);
+  trailers = std::move(rhs.trailers);
+  body = std::move(rhs.body);
+  location = std::move(rhs.location);
+  user_data = std::move(rhs.user_data);
+  content_length_ = rhs.content_length_;
+  content_provider_ = std::move(rhs.content_provider_);
+  content_provider_resource_releaser_ =
+      std::move(rhs.content_provider_resource_releaser_);
+  rhs.content_provider_resource_releaser_ = nullptr;
+  is_chunked_content_provider_ = rhs.is_chunked_content_provider_;
+  is_file_content_provider_ = rhs.is_file_content_provider_;
+  content_provider_success_ = rhs.content_provider_success_;
+  file_content_path_ = std::move(rhs.file_content_path_);
+  file_content_content_type_ = std::move(rhs.file_content_content_type_);
+  content_coding_ = rhs.content_coding_;
+  return *this;
+}
 
 inline size_t Response::get_header_value_u64(const std::string &key, size_t def,
                                              size_t id) const {

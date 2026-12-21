@@ -16312,6 +16312,57 @@ TEST(ResponseContentSourceTest, ErrorAndExceptionHandlersReplaceProvider) {
 }
 #endif
 
+TEST(ResponseContentSourceTest, CopyDoesNotRunReleaserAgain) {
+  auto provider = [](size_t, size_t, DataSink &) { return true; };
+  auto released = 0;
+
+  {
+    Response res;
+    res.set_content_provider(3, "text/plain", provider,
+                             [&](bool) { released++; });
+    {
+      Response copied(res);
+      Response assigned;
+      assigned = res;
+    }
+    EXPECT_EQ(0, released);
+
+    Response moved(std::move(res));
+    EXPECT_EQ(0, released);
+  }
+  EXPECT_EQ(1, released);
+}
+
+TEST(ResponseContentSourceTest, AssignmentReleasesTargetResource) {
+  auto provider = [](size_t, size_t, DataSink &) { return true; };
+  auto released_a = 0;
+  auto released_b = 0;
+  auto released_c = 0;
+
+  {
+    Response a;
+    Response b;
+    Response c;
+    a.set_content_provider(3, "text/plain", provider,
+                           [&](bool) { released_a++; });
+    b.set_content_provider(3, "text/plain", provider,
+                           [&](bool) { released_b++; });
+    c.set_content_provider(3, "text/plain", provider,
+                           [&](bool) { released_c++; });
+
+    a = std::move(b);
+    EXPECT_EQ(1, released_a);
+    EXPECT_EQ(0, released_b);
+
+    c = a;
+    EXPECT_EQ(1, released_c);
+    EXPECT_EQ(0, released_b);
+  }
+  EXPECT_EQ(1, released_a);
+  EXPECT_EQ(1, released_b);
+  EXPECT_EQ(1, released_c);
+}
+
 TEST(ResponseContentSourceTest, LastContentSetterWins) {
   Server svr;
 
