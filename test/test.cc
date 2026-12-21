@@ -5222,7 +5222,7 @@ TEST(RedirectToDifferentPort, KeepMaxTimeout) {
       },
       [](Client &cli) { cli.set_max_timeout(std::chrono::milliseconds(200)); });
   ASSERT_FALSE(result);
-  EXPECT_EQ(Error::Read, result.error());
+  EXPECT_EQ(Error::Timeout, result.error());
 }
 
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -14761,7 +14761,7 @@ TEST(KeepAliveTest, ReadTimeout) {
 
   auto resa = cli.Get("/a");
   ASSERT_FALSE(resa);
-  EXPECT_EQ(Error::Read, resa.error());
+  EXPECT_EQ(Error::Timeout, resa.error());
 
   auto resb = cli.Get("/b");
   ASSERT_TRUE(resb);
@@ -16784,7 +16784,7 @@ TEST(KeepAliveTest, ReadTimeoutSSL) {
 
   auto resa = cli.Get("/a");
   ASSERT_TRUE(!resa);
-  EXPECT_EQ(Error::Read, resa.error());
+  EXPECT_EQ(Error::Timeout, resa.error());
 
   auto resb = cli.Get("/b");
   ASSERT_TRUE(resb);
@@ -25120,7 +25120,7 @@ inline void max_timeout_test(S &svr, C &cli, time_t timeout, time_t threshold) {
                        .count();
 
     ASSERT_FALSE(res);
-    EXPECT_EQ(Error::Read, res.error());
+    EXPECT_EQ(Error::Timeout, res.error());
     EXPECT_TRUE(timeout <= elapsed && elapsed < timeout + threshold)
         << "Timeout exceeded by " << (elapsed - timeout) << "ms";
   }
@@ -25135,7 +25135,7 @@ inline void max_timeout_test(S &svr, C &cli, time_t timeout, time_t threshold) {
                        .count();
 
     ASSERT_FALSE(res);
-    EXPECT_EQ(Error::Read, res.error());
+    EXPECT_EQ(Error::Timeout, res.error());
     EXPECT_TRUE(timeout <= elapsed && elapsed < timeout + threshold)
         << "Timeout exceeded by " << (elapsed - timeout) << "ms";
   }
@@ -25153,7 +25153,7 @@ inline void max_timeout_test(S &svr, C &cli, time_t timeout, time_t threshold) {
                        .count();
 
     ASSERT_FALSE(res);
-    EXPECT_EQ(Error::Read, res.error());
+    EXPECT_EQ(Error::Timeout, res.error());
     EXPECT_TRUE(timeout <= elapsed && elapsed < timeout + threshold)
         << "Timeout exceeded by " << (elapsed - timeout) << "ms";
   }
@@ -28690,6 +28690,121 @@ TEST(ErrorHandlingTest, SSLStreamConnectionClosed) {
   t.join();
 }
 #endif
+
+// Sends `data` on a connection serve_single_response() accepted
+static void send_raw(socket_t sock, const std::string &data) {
+  ::send(sock,
+#ifdef _WIN32
+         static_cast<const char *>(data.c_str()), static_cast<int>(data.size()),
+#else
+         data.c_str(), data.size(),
+#endif
+         0);
+}
+
+// A response that does not arrive within the read timeout fails with
+// Error::Timeout, so the caller can tell it apart from a connection the server
+// broke off, which fails with Error::Read.
+TEST(ErrorHandlingTest, ResponseReadTimeout) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  std::promise<int> port_promise;
+  auto port_future = port_promise.get_future();
+  // Keep the connection open without answering for longer than the timeout
+  auto server_thread = serve_single_response(port_promise, "", [](socket_t) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  });
+  auto se = detail::scope_exit([&] { server_thread.join(); });
+
+  auto port = port_future.get();
+  ASSERT_GT(port, 0);
+  Client cli("127.0.0.1", port);
+  cli.set_read_timeout(std::chrono::milliseconds(200));
+
+  auto res = cli.Get("/");
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::Timeout, res.error());
+}
+
+TEST(ErrorHandlingTest, ResponseBodyReadTimeout) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  std::promise<int> port_promise;
+  auto port_future = port_promise.get_future();
+  // Send part of the body, then stall for longer than the timeout
+  auto server_thread = serve_single_response(
+      port_promise, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial",
+      [](socket_t) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+      });
+  auto se = detail::scope_exit([&] { server_thread.join(); });
+
+  auto port = port_future.get();
+  ASSERT_GT(port, 0);
+  Client cli("127.0.0.1", port);
+  cli.set_read_timeout(std::chrono::milliseconds(200));
+
+  auto res = cli.Get("/");
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::Timeout, res.error());
+}
+
+TEST(ErrorHandlingTest, StreamHeadReadTimeout) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  std::promise<int> port_promise;
+  auto port_future = port_promise.get_future();
+  auto server_thread = serve_single_response(port_promise, "", [](socket_t) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  });
+  auto se = detail::scope_exit([&] { server_thread.join(); });
+
+  auto port = port_future.get();
+  ASSERT_GT(port, 0);
+  Client cli("127.0.0.1", port);
+  cli.set_read_timeout(std::chrono::milliseconds(200));
+
+  auto handle = cli.open_stream("GET", "/");
+  EXPECT_FALSE(handle.is_valid());
+  EXPECT_EQ(Error::Timeout, handle.error);
+}
+
+// The Expect: 100-continue probe gives up after a short timeout and sends the
+// body anyway. That timeout is not a failure of the request, so a response
+// that turns out to be malformed afterwards fails with Error::Read.
+TEST(ErrorHandlingTest, Expect100ContinueProbeTimeoutIsNotReported) {
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  std::promise<int> port_promise;
+  auto port_future = port_promise.get_future();
+  auto server_thread =
+      serve_single_response(port_promise, "", [](socket_t sock) {
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND) +
+            std::chrono::milliseconds(500));
+        send_raw(sock, "not a status line\r\n\r\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      });
+  auto se = detail::scope_exit([&] { server_thread.join(); });
+
+  auto port = port_future.get();
+  ASSERT_GT(port, 0);
+  Client cli("127.0.0.1", port);
+  cli.set_read_timeout(std::chrono::seconds(5));
+
+  std::string body(CPPHTTPLIB_EXPECT_100_THRESHOLD * 2, 'a');
+  auto res = cli.Post("/", body, "text/plain");
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::Read, res.error());
+}
 
 TEST(ETagTest, StaticFileETagAndIfNoneMatch) {
   using namespace httplib;
