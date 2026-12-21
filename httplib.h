@@ -5404,18 +5404,20 @@ inline bool SSEParser::parse(const char *buf, size_t n) {
   buffer_.append(buf, n);
 
   // A line ends with \r\n, \n or \r per the SSE spec
+  auto is_eol = [](char c) { return c == '\r' || c == '\n'; };
+  const auto *begin = buffer_.data();
+  const auto *end = begin + buffer_.size();
   size_t line_start = 0;
-  size_t eol_pos;
 
-  while ((eol_pos = buffer_.find_first_of("\r\n", search_pos)) !=
-         std::string::npos) {
+  for (auto p = std::find_if(begin + search_pos, end, is_eol); p != end;
+       p = std::find_if(p + 1, end, is_eol)) {
+    auto eol_pos = static_cast<size_t>(p - begin);
     auto line = buffer_.substr(line_start, eol_pos - line_start);
     line_start = eol_pos + 1;
-    search_pos = line_start;
 
     // The \n of a \r\n may arrive in a later chunk than its \r
-    auto is_lf_of_crlf = after_cr_ && line.empty() && buffer_[eol_pos] == '\n';
-    after_cr_ = buffer_[eol_pos] == '\r';
+    auto is_lf_of_crlf = after_cr_ && line.empty() && *p == '\n';
+    after_cr_ = *p == '\r';
     if (is_lf_of_crlf) { continue; }
 
     // A UTF-8 BOM at the start of the stream is ignored per the SSE spec
