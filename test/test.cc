@@ -37535,3 +37535,69 @@ TEST(AcceptHandlerTest, RefusedTlsConnectionSkipsTheHandshake) {
   }
 }
 #endif
+
+namespace {
+int g_resource_releases = 0;
+void count_resource_release(bool) { ++g_resource_releases; }
+
+void set_counted_content_provider(Response &res) {
+  res.set_content_provider(
+      4, "text/plain", [](size_t, size_t, DataSink &) { return true; },
+      count_resource_release);
+}
+} // namespace
+
+TEST(ResponseResourceTest, CopyDoesNotReleaseTwice) {
+  g_resource_releases = 0;
+  {
+    Response res;
+    set_counted_content_provider(res);
+    {
+      Response copy = res;
+      EXPECT_EQ(0, g_resource_releases) << "a copy must not own the resource";
+    }
+    EXPECT_EQ(0, g_resource_releases);
+  }
+  EXPECT_EQ(1, g_resource_releases) << "the resource must be released once";
+}
+
+TEST(ResponseResourceTest, CopyAssignmentReleasesTargetResource) {
+  g_resource_releases = 0;
+  {
+    Response target;
+    set_counted_content_provider(target);
+    Response source;
+    set_counted_content_provider(source);
+    target = source;
+    EXPECT_EQ(1, g_resource_releases)
+        << "assignment must release what the target owned";
+  }
+  EXPECT_EQ(2, g_resource_releases);
+}
+
+TEST(ResponseResourceTest, MoveAssignmentReleasesTargetResource) {
+  g_resource_releases = 0;
+  {
+    Response target;
+    set_counted_content_provider(target);
+    Response source;
+    set_counted_content_provider(source);
+    target = std::move(source);
+    EXPECT_EQ(1, g_resource_releases)
+        << "move assignment must release what the target owned";
+  }
+  EXPECT_EQ(2, g_resource_releases);
+}
+
+TEST(ResponseResourceTest, SelfAssignmentKeepsResource) {
+  g_resource_releases = 0;
+  {
+    Response res;
+    set_counted_content_provider(res);
+    Response &alias = res;
+    res = alias;
+    EXPECT_EQ(0, g_resource_releases)
+        << "self-assignment must not release the resource";
+  }
+  EXPECT_EQ(1, g_resource_releases);
+}
