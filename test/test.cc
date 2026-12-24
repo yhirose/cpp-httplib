@@ -12635,6 +12635,7 @@ TEST(ServerRequestParsingTest, TrimWhitespaceFromHeaderValues) {
   // Only space and horizontal tab are whitespace. Make sure other whitespace-
   // like characters are not treated the same - use vertical tab and escape.
   const std::string req = "GET /validate-ws-in-headers HTTP/1.1\r\n"
+                          "Host: localhost\r\n"
                           "foo: \t \v bar \x1B\t \r\n"
                           "Connection: close\r\n"
                           "\r\n";
@@ -13293,6 +13294,7 @@ TEST(ServerRequestParsingTest, InvalidFirstChunkLengthInRequest) {
   std::string out;
 
   test_raw_request("PUT /put_hi HTTP/1.1\r\n"
+                   "Host: localhost\r\n"
                    "Content-Type: text/plain\r\n"
                    "Transfer-Encoding: chunked\r\n"
                    "\r\n"
@@ -13305,6 +13307,7 @@ TEST(ServerRequestParsingTest, InvalidSecondChunkLengthInRequest) {
   std::string out;
 
   test_raw_request("PUT /put_hi HTTP/1.1\r\n"
+                   "Host: localhost\r\n"
                    "Content-Type: text/plain\r\n"
                    "Transfer-Encoding: chunked\r\n"
                    "\r\n"
@@ -13319,6 +13322,7 @@ TEST(ServerRequestParsingTest, ChunkLengthTooHighInRequest) {
   std::string out;
 
   test_raw_request("PUT /put_hi HTTP/1.1\r\n"
+                   "Host: localhost\r\n"
                    "Content-Type: text/plain\r\n"
                    "Transfer-Encoding: chunked\r\n"
                    "\r\n"
@@ -13336,14 +13340,16 @@ TEST(ServerRequestParsingTest, InvalidHeaderTextWithExtraCR) {
 
 TEST(ServerRequestParsingTest, InvalidSpaceInURL) {
   std::string out;
-  test_raw_request("GET /h i HTTP/1.1\r\n\r\n", &out);
+  test_raw_request("GET /h i HTTP/1.1\r\nHost: localhost\r\n\r\n", &out);
   EXPECT_EQ("HTTP/1.1 400 Bad Request", out.substr(0, 24));
 }
 
 TEST(ServerRequestParsingTest, InvalidControlCharInURL) {
   for (auto target : {"/h\ri", "/h\x7fi"}) {
     std::string out;
-    test_raw_request(std::string("GET ") + target + " HTTP/1.1\r\n\r\n", &out);
+    test_raw_request(std::string("GET ") + target +
+                         " HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                     &out);
     EXPECT_EQ("HTTP/1.1 400 Bad Request", out.substr(0, 24)) << target;
   }
 }
@@ -13457,24 +13463,27 @@ TEST(CustomRouteRegistrationTest, ReportsRejectionToErrorLogger) {
 
 TEST(ServerRequestParsingTest, InvalidFieldValueContains_CR_LF_NUL) {
   std::string out;
-  std::string request(
-      "GET /header_field_value_check HTTP/1.1\r\nTest: [\r\x00\n]\r\n\r\n", 55);
+  std::string request("GET /header_field_value_check HTTP/1.1\r\nHost: "
+                      "localhost\r\nTest: [\r\x00\n]\r\n\r\n",
+                      72);
   test_raw_request(request, &out);
   EXPECT_EQ("HTTP/1.1 400 Bad Request", out.substr(0, 24));
 }
 
 TEST(ServerRequestParsingTest, InvalidFieldValueContains_LF) {
   std::string out;
-  std::string request(
-      "GET /header_field_value_check HTTP/1.1\r\nTest: [\n\n\n]\r\n\r\n", 55);
+  std::string request("GET /header_field_value_check HTTP/1.1\r\nHost: "
+                      "localhost\r\nTest: [\n\n\n]\r\n\r\n",
+                      72);
   test_raw_request(request, &out);
   EXPECT_EQ("HTTP/1.1 400 Bad Request", out.substr(0, 24));
 }
 
 TEST(ServerRequestParsingTest, InvalidFieldNameContains_PreceedingSpaces) {
   std::string out;
-  std::string request(
-      "GET /header_field_value_check HTTP/1.1\r\n  Test: val\r\n\r\n", 55);
+  std::string request("GET /header_field_value_check HTTP/1.1\r\nHost: "
+                      "localhost\r\n  Test: val\r\n\r\n",
+                      72);
   test_raw_request(request, &out);
   EXPECT_EQ("HTTP/1.1 400 Bad Request", out.substr(0, 24));
 }
@@ -22912,6 +22921,7 @@ TEST(MultipartFormDataTest, BoundaryNotFollowedByDelimiterFailsFast) {
                            "\r\n--zzzzXX";
 
   const std::string req = "POST /post HTTP/1.1\r\n"
+                          "Host: localhost\r\n"
                           "Content-Type: multipart/form-data; boundary=zzzz\r\n"
                           "Content-Length: 1048576\r\n"
                           "\r\n" +
@@ -24894,6 +24904,7 @@ TEST(InvalidHeaderValueTest, InvalidContentLength) {
   svr.wait_until_ready();
 
   auto req = "POST /test HTTP/1.1\r\n"
+             "Host: localhost\r\n"
              "Content-Length: x\r\n"
              "\r\n";
 
@@ -25588,6 +25599,7 @@ TEST(RequestSmugglingTest, DuplicateContentLengthDifferentValues) {
 
   // Two Content-Length headers with different values — must be rejected
   auto req = "POST /test HTTP/1.1\r\n"
+             "Host: localhost\r\n"
              "Content-Length: 5\r\n"
              "Content-Length: 10\r\n"
              "\r\n"
@@ -25715,6 +25727,8 @@ TEST(HeaderSmugglingTest, ChunkedTrailerHeadersMerged) {
   svr.wait_until_ready();
 
   const std::string req = "GET / HTTP/1.1\r\n"
+                          "Host: localhost\r\n"
+                          "Connection: close\r\n"
                           "Transfer-Encoding: chunked\r\n"
                           "Trailer: X-Hello, X-World, X-AAA, X-BBB\r\n"
                           "\r\n"
@@ -25732,6 +25746,7 @@ TEST(HeaderSmugglingTest, ChunkedTrailerHeadersMerged) {
 
   std::string res;
   ASSERT_TRUE(send_request(1, req, &res));
+  EXPECT_EQ("HTTP/1.1 200 OK", res.substr(0, 15));
 }
 
 // RFC 9110 Section 5.2 and 5.3: a comma-separated list field may be sent as
@@ -25818,6 +25833,7 @@ TEST(HeaderSmugglingTest, UndeclaredTrailerFieldsCountTowardLimit) {
   // header-count limit. Parsing must stop and reject the request rather than
   // read every line.
   std::string req = "GET / HTTP/1.1\r\n"
+                    "Host: localhost\r\n"
                     "Transfer-Encoding: chunked\r\n"
                     "\r\n"
                     "0\r\n";
