@@ -9866,6 +9866,16 @@ inline bool has_conflicting_content_length(const Headers &headers) {
          get_header_value_u64(headers, "Content-Length", 0, 0) > 0;
 }
 
+// For a response, a connection closed early is a read error too
+inline Error response_read_error(const Stream &strm) {
+  return strm.get_error() == Error::Timeout ? Error::Timeout : Error::Read;
+}
+
+// A wait cut short by the read interrupt is no timeout
+inline Error wait_readable_error(const std::function<bool()> &interrupted) {
+  return interrupted && interrupted() ? Error::Read : Error::Timeout;
+}
+
 template <typename T, typename U>
 bool prepare_content_receiver(T &x, int &status,
                               ContentReceiverWithProgress receiver,
@@ -13951,6 +13961,9 @@ inline bool SocketStream::is_peer_alive() const {
 }
 
 inline ssize_t SocketStream::read(char *ptr, size_t size) {
+  // Describe only this read: the short read timeout of the Expect:
+  // 100-continue probe must not show up in a later failure.
+  error_ = Error::Success;
 #ifdef _WIN32
   size =
       (std::min)(size, static_cast<size_t>((std::numeric_limits<int>::max)()));
@@ -13973,7 +13986,7 @@ inline ssize_t SocketStream::read(char *ptr, size_t size) {
   }
 
   if (!ensure_readable()) {
-    error_ = Error::Timeout;
+    error_ = wait_readable_error(read_interrupted_);
     return -1;
   }
 
@@ -14550,6 +14563,8 @@ inline void SSLSocketStream::set_tls_error(const tls::TlsError &err) const {
 }
 
 inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
+  // Describe only this read, see SocketStream::read
+  error_ = Error::Success;
   if (tls::pending(session_) > 0) {
     tls::TlsError err;
     auto ret = tls::read(session_, ptr, size, err);
@@ -14580,6 +14595,7 @@ inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
           ret = tls::read(session_, ptr, size, err);
           if (ret >= 0) { return ret; }
         } else {
+          error_ = wait_readable_error(read_interrupted_);
           break;
         }
       }
@@ -14590,7 +14606,7 @@ inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
     }
     return ret;
   } else {
-    error_ = Error::Timeout;
+    error_ = wait_readable_error(read_interrupted_);
     return -1;
   }
 }
@@ -17735,7 +17751,7 @@ inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req) {
   if (!read_response_line(strm, req, *handle.response) ||
       !detail::read_headers(strm, handle.response->headers,
                             CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH)) {
-    handle.error = Error::Read;
+    handle.error = detail::response_read_error(strm);
     handle.response.reset();
     return handle;
   }
@@ -18814,7 +18830,7 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
        !read_response_line(strm, req, res, !expect_100_continue)) ||
       !detail::read_headers(strm, res.headers,
                             CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH)) {
-    if (write_request_success) { error = Error::Read; }
+    if (write_request_success) { error = detail::response_read_error(strm); }
     return false;
   }
 
@@ -18834,7 +18850,7 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
       if (!read_response_line(strm, req, res) ||
           !detail::read_headers(strm, res.headers,
                                 CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH)) {
-        error = Error::Read;
+        error = detail::response_read_error(strm);
         return false;
       }
     } else {
@@ -18952,7 +18968,7 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
           case StatusCode::InternalServerError_500:
             error = Error::Compression;
             break;
-          default: error = Error::Read; break;
+          default: error = detail::response_read_error(strm); break;
           }
         }
         return false;
@@ -20969,9 +20985,9 @@ inline bool SSLClient::process_socket(
       write_timeout_sec_, write_timeout_usec_, max_timeout_msec_, start_time,
       [&](detail::SSLSocketStream &strm) {
         auto ret = callback(strm);
-        // A request that failed after the handshake reports Error::Read or
-        // Error::Write; keep the TLS error behind it, such as a fatal alert
-        // from the server, for Result::ssl_error() and ssl_backend_error()
+        // Keep the TLS error behind a request that failed after the handshake,
+        // such as a fatal alert from the server, for Result::ssl_error() and
+        // ssl_backend_error()
         const auto &tls_error = strm.tls_error();
         if (!ret && tls_error.code != tls::ErrorCode::Success) {
           last_ssl_error_ = static_cast<int>(tls_error.code);

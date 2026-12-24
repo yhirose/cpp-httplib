@@ -5222,7 +5222,7 @@ TEST(RedirectToDifferentPort, KeepMaxTimeout) {
       },
       [](Client &cli) { cli.set_max_timeout(std::chrono::milliseconds(200)); });
   ASSERT_FALSE(result);
-  EXPECT_EQ(Error::Read, result.error());
+  EXPECT_EQ(Error::Timeout, result.error());
 }
 
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -14761,7 +14761,7 @@ TEST(KeepAliveTest, ReadTimeout) {
 
   auto resa = cli.Get("/a");
   ASSERT_FALSE(resa);
-  EXPECT_EQ(Error::Read, resa.error());
+  EXPECT_EQ(Error::Timeout, resa.error());
 
   auto resb = cli.Get("/b");
   ASSERT_TRUE(resb);
@@ -16784,7 +16784,7 @@ TEST(KeepAliveTest, ReadTimeoutSSL) {
 
   auto resa = cli.Get("/a");
   ASSERT_TRUE(!resa);
-  EXPECT_EQ(Error::Read, resa.error());
+  EXPECT_EQ(Error::Timeout, resa.error());
 
   auto resb = cli.Get("/b");
   ASSERT_TRUE(resb);
@@ -25120,7 +25120,7 @@ inline void max_timeout_test(S &svr, C &cli, time_t timeout, time_t threshold) {
                        .count();
 
     ASSERT_FALSE(res);
-    EXPECT_EQ(Error::Read, res.error());
+    EXPECT_EQ(Error::Timeout, res.error());
     EXPECT_TRUE(timeout <= elapsed && elapsed < timeout + threshold)
         << "Timeout exceeded by " << (elapsed - timeout) << "ms";
   }
@@ -25135,7 +25135,7 @@ inline void max_timeout_test(S &svr, C &cli, time_t timeout, time_t threshold) {
                        .count();
 
     ASSERT_FALSE(res);
-    EXPECT_EQ(Error::Read, res.error());
+    EXPECT_EQ(Error::Timeout, res.error());
     EXPECT_TRUE(timeout <= elapsed && elapsed < timeout + threshold)
         << "Timeout exceeded by " << (elapsed - timeout) << "ms";
   }
@@ -25153,7 +25153,7 @@ inline void max_timeout_test(S &svr, C &cli, time_t timeout, time_t threshold) {
                        .count();
 
     ASSERT_FALSE(res);
-    EXPECT_EQ(Error::Read, res.error());
+    EXPECT_EQ(Error::Timeout, res.error());
     EXPECT_TRUE(timeout <= elapsed && elapsed < timeout + threshold)
         << "Timeout exceeded by " << (elapsed - timeout) << "ms";
   }
@@ -26967,14 +26967,17 @@ TEST(OpenStreamConcurrencyTest, RequestInFlightKeepsItsConnection) {
 
 // Serves `response` to the single request `fn` makes with a fresh client.
 template <typename Fn>
-static void with_single_response(const std::string &response, Fn fn) {
+static void
+with_single_response(const std::string &response, Fn fn,
+                     std::function<void(socket_t)> after_send = nullptr) {
 #ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
 #endif
 
   std::promise<int> port_promise;
   auto port_future = port_promise.get_future();
-  auto server_thread = serve_single_response(port_promise, response);
+  auto server_thread =
+      serve_single_response(port_promise, response, std::move(after_send));
   auto se = detail::scope_exit([&] { server_thread.join(); });
 
   auto port = port_future.get();
@@ -28690,6 +28693,60 @@ TEST(ErrorHandlingTest, SSLStreamConnectionClosed) {
   t.join();
 }
 #endif
+
+// Keeps the connection open until the client closes it
+static void wait_for_close(socket_t sock) {
+  char buf[256];
+  while (::recv(sock, buf, sizeof(buf), 0) > 0) {}
+}
+
+TEST(ErrorHandlingTest, ResponseBodyReadTimeout) {
+  with_single_response(
+      "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial",
+      [](Client &cli) {
+        cli.set_read_timeout(std::chrono::milliseconds(200));
+        auto res = cli.Get("/");
+        ASSERT_FALSE(res);
+        EXPECT_EQ(Error::Timeout, res.error());
+      },
+      wait_for_close);
+}
+
+TEST(ErrorHandlingTest, StreamHeadReadTimeout) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::milliseconds(200));
+
+  auto handle = cli.open_stream("GET", "/");
+  EXPECT_FALSE(handle.is_valid());
+  EXPECT_EQ(Error::Timeout, handle.error);
+}
+
+// The Expect: 100-continue probe gives up after a short timeout and sends the
+// body anyway. That timeout is not a failure of the request, so a response
+// that turns out to be malformed afterwards fails with Error::Read.
+TEST(ErrorHandlingTest, Expect100ContinueProbeTimeoutIsNotReported) {
+  with_single_response(
+      "",
+      [](Client &cli) {
+        cli.set_read_timeout(std::chrono::seconds(5));
+        std::string body(CPPHTTPLIB_EXPECT_100_THRESHOLD * 2, 'a');
+        auto res = cli.Post("/", body, "text/plain");
+        ASSERT_FALSE(res);
+        EXPECT_EQ(Error::Read, res.error());
+      },
+      [](socket_t sock) {
+        // The body arrives only once the probe has given up
+        char buf[256];
+        if (::recv(sock, buf, sizeof(buf), 0) > 0) {
+          const std::string malformed = "not a status line\r\n\r\n";
+          detail::send_socket(sock, malformed.data(), malformed.size(), 0);
+        }
+        wait_for_close(sock);
+      });
+}
 
 TEST(ETagTest, StaticFileETagAndIfNoneMatch) {
   using namespace httplib;
