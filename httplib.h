@@ -10824,8 +10824,9 @@ public:
         // Resume where the last call stopped looking, so that a line arriving
         // a few bytes at a time is not searched from its start each time.
         auto pos = buf_find(crlf_, header_searched_);
-        if (pos > CPPHTTPLIB_HEADER_MAX_LENGTH) { return false; }
         while (pos < buf_size()) {
+          if (pos > CPPHTTPLIB_HEADER_MAX_LENGTH) { return false; }
+
           // Empty line
           if (pos == 0) {
             if (!header_callback(file_)) {
@@ -10908,9 +10909,12 @@ public:
           pos = buf_find(crlf_);
         }
         if (state_ != 3) {
-          // The CR of the CRLF may be the last byte so far.
-          header_searched_ = buf_size() > 0 ? buf_size() - 1 : 0;
-          return true;
+          // The CR of the CRLF may be the last byte so far. It isn't part of
+          // the line, so don't count it toward the limit.
+          auto length = buf_size();
+          if (length > 0 && buf_data()[length - 1] == '\r') { length--; }
+          header_searched_ = length;
+          return length <= CPPHTTPLIB_HEADER_MAX_LENGTH;
         }
         break;
       }

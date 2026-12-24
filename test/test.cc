@@ -2187,6 +2187,67 @@ TEST(MultipartFormDataTest, PartArrivingAByteAtATime) {
   EXPECT_EQ("hello", content);
 }
 
+TEST(MultipartFormDataTest, PartHeaderLengthLimitDoesNotDependOnReads) {
+  Server svr;
+  svr.Post("/post", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  const std::string content_type = "multipart/form-data; boundary=zzzz";
+
+  auto post_at_once = [&](const std::string &body) {
+    Client cli(HOST, port);
+    auto res = cli.Post("/post", body, content_type);
+    return res ? res->status : -1;
+  };
+
+  // Sends each part of the body as a chunk of its own, so that no read by the
+  // server spans two of them.
+  auto post_in_parts = [&](const std::vector<std::string> &parts) {
+    Client cli(HOST, port);
+    size_t i = 0;
+    auto res = cli.Post(
+        "/post",
+        [&](size_t, DataSink &sink) {
+          if (i < parts.size()) {
+            sink.write(parts[i].data(), parts[i].size());
+            i++;
+          } else {
+            sink.done();
+          }
+          return true;
+        },
+        content_type);
+    return res ? res->status : -1;
+  };
+
+  const std::string head = "--zzzz\r\n"
+                           "Content-Disposition: form-data; name=\"text1\"\r\n";
+  const std::string tail = "\r\ntext1\r\n--zzzz--\r\n";
+  const std::string name = "X-Pad: ";
+
+  auto line =
+      name + std::string(CPPHTTPLIB_HEADER_MAX_LENGTH - name.size(), 'a');
+  EXPECT_EQ(200, post_at_once(head + line + "\r\n" + tail));
+  EXPECT_EQ(200, post_in_parts({head, line, "\r\n" + tail}));
+  EXPECT_EQ(200, post_in_parts({head, line + "\r", "\n" + tail}));
+
+  line += 'a';
+  EXPECT_EQ(400, post_at_once(head + line + "\r\n" + tail));
+  EXPECT_EQ(400, post_in_parts({head, line, "\r\n" + tail}));
+  EXPECT_EQ(400, post_in_parts({head, line + "\r", "\n" + tail}));
+}
+
 TEST(ParseDispositionParamsTest, QuotedValuesSurviveTheRoundTrip) {
   // escape_multipart_field() only escapes '"', CR and LF, so a name or
   // filename holding '=' or ';' reaches the server's parameter parser as is.
