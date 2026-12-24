@@ -9943,7 +9943,7 @@ bool prepare_content_receiver(T &x, int &status,
                 // Guard against zip-bomb: check
                 // decompressed size against limit.
                 if (payload_max_length > 0 &&
-                    (decompressed_size >= payload_max_length ||
+                    (decompressed_size > payload_max_length ||
                      n2 > payload_max_length - decompressed_size)) {
                   exceed_payload_max_length = true;
                   return false;
@@ -15801,7 +15801,7 @@ inline bool Server::read_content(Stream &strm, Request &req, Response &res) {
             // against "zip bomb" attacks where a small compressed payload
             // decompresses to a massive size.
             if (payload_max_length_ > 0 &&
-                (req.body.size() >= payload_max_length_ ||
+                (req.body.size() > payload_max_length_ ||
                  n > payload_max_length_ - req.body.size())) {
               return false;
             }
@@ -18940,7 +18940,7 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
                       size_t /*len*/) {
                     assert(res.body.size() + n <= res.body.max_size());
                     if (payload_max_length_ > 0 &&
-                        (res.body.size() >= payload_max_length_ ||
+                        (res.body.size() > payload_max_length_ ||
                          n > payload_max_length_ - res.body.size())) {
                       return false;
                     }

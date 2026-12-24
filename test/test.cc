@@ -17356,6 +17356,87 @@ TEST(ClientPayloadTest, OverLimitIsExceedMaxPayloadSize) {
 }
 
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
+// A body that decompresses to exactly the limit is accepted even if the last
+// read brings only the gzip trailer, which decompresses to nothing
+TEST(PayloadLimitTest, GzipTrailerInItsOwnChunk) {
+  const size_t LIMIT = 1000;
+
+  auto gzip = [](size_t size) {
+    const std::string data(size, 'a');
+    std::string out;
+    detail::gzip_compressor compressor;
+    EXPECT_TRUE(compressor.compress(data.data(), data.size(), true,
+                                    [&](const char *buf, size_t n) {
+                                      out.append(buf, n);
+                                      return true;
+                                    }));
+    return out;
+  };
+
+  auto in_two_chunks = [](const std::string &body) {
+    return [body](size_t, DataSink &sink) {
+      const size_t trailer = 8;
+      sink.write(body.data(), body.size() - trailer);
+      sink.write(body.data() + body.size() - trailer, trailer);
+      sink.done();
+      return true;
+    };
+  };
+
+  Server svr;
+  svr.set_payload_max_length(LIMIT);
+  svr.Post("/body", [](const Request &req, Response &res) {
+    res.set_content(std::to_string(req.body.size()), "text/plain");
+  });
+  svr.Post("/reader", [](const Request &, Response &res,
+                         const ContentReader &content_reader) {
+    size_t total = 0;
+    content_reader([&](const char *, size_t n) {
+      total += n;
+      return true;
+    });
+    res.set_content(std::to_string(total), "text/plain");
+  });
+  svr.Get(R"(/(\d+))", [&](const Request &req, Response &res) {
+    auto size = static_cast<size_t>(std::stoul(req.matches[1]));
+    res.set_header("Content-Encoding", "gzip");
+    res.set_chunked_content_provider("application/octet-stream",
+                                     in_two_chunks(gzip(size)));
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  auto thread = std::thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+  cli.set_payload_max_length(LIMIT);
+  const Headers headers = {{"Content-Encoding", "gzip"}};
+
+  for (const auto *path : {"/body", "/reader"}) {
+    auto res = cli.Post(path, headers, in_two_chunks(gzip(LIMIT)),
+                        "application/octet-stream");
+    ASSERT_TRUE(res) << path << ": " << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status) << path;
+    EXPECT_EQ("1000", res->body) << path;
+
+    res = cli.Post(path, headers, in_two_chunks(gzip(LIMIT + 1)),
+                   "application/octet-stream");
+    ASSERT_TRUE(res) << path << ": " << to_string(res.error());
+    EXPECT_EQ(StatusCode::PayloadTooLarge_413, res->status) << path;
+  }
+
+  auto res = cli.Get("/1000");
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(LIMIT, res->body.size());
+
+  res = cli.Get("/1001");
+  EXPECT_EQ(Error::ExceedMaxPayloadSize, res.error());
+}
+
 // `payload_max_length` is not enforced on decompressed body in ContentReader
 // path.
 TEST(PayloadLimitBypassTest, StreamingGzipDecompression) {
