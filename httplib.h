@@ -9866,12 +9866,12 @@ inline bool has_conflicting_content_length(const Headers &headers) {
          get_header_value_u64(headers, "Content-Length", 0, 0) > 0;
 }
 
-// A closed connection stays a read error too, as it always was for a response
+// For a response, a connection closed early is a read error too
 inline Error response_read_error(const Stream &strm) {
   return strm.get_error() == Error::Timeout ? Error::Timeout : Error::Read;
 }
 
-// A wait that Client::stop() cut short is no timeout
+// A wait cut short by the read interrupt is no timeout
 inline Error wait_readable_error(const std::function<bool()> &interrupted) {
   return interrupted && interrupted() ? Error::Read : Error::Timeout;
 }
@@ -20985,9 +20985,9 @@ inline bool SSLClient::process_socket(
       write_timeout_sec_, write_timeout_usec_, max_timeout_msec_, start_time,
       [&](detail::SSLSocketStream &strm) {
         auto ret = callback(strm);
-        // A request that failed after the handshake reports Error::Read or
-        // Error::Write; keep the TLS error behind it, such as a fatal alert
-        // from the server, for Result::ssl_error() and ssl_backend_error()
+        // Keep the TLS error behind a request that failed after the handshake,
+        // such as a fatal alert from the server, for Result::ssl_error() and
+        // ssl_backend_error()
         const auto &tls_error = strm.tls_error();
         if (!ret && tls_error.code != tls::ErrorCode::Success) {
           last_ssl_error_ = static_cast<int>(tls_error.code);
