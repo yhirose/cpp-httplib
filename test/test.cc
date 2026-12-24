@@ -16465,11 +16465,116 @@ TEST(ResponseContentSourceTest, FileContentProviderStaysWithinFile) {
     return true;
   };
 
-  EXPECT_TRUE(res.content_provider_(0, mm->size() + 4096, sink));
+  EXPECT_TRUE(res.owned_provider_.provider(0, mm->size() + 4096, sink));
   EXPECT_EQ("test.html", out);
-  EXPECT_FALSE(res.content_provider_(mm->size(), 1, sink));
+  EXPECT_FALSE(res.owned_provider_.provider(mm->size(), 1, sink));
   EXPECT_EQ("test.html", out);
 }
+
+namespace {
+
+// Installs a provider that is never read, for tests of its releaser.
+void set_unread_provider(Response &res,
+                         ContentProviderResourceReleaser releaser) {
+  res.set_content_provider(
+      1, "text/plain", [](size_t, size_t, DataSink &) { return true; },
+      std::move(releaser));
+}
+
+void set_counted_provider(Response &res, int &released) {
+  set_unread_provider(res, [&released](bool) { released++; });
+}
+
+} // namespace
+
+static_assert(!std::is_copy_constructible<Response>::value, "");
+static_assert(!std::is_copy_assignable<Response>::value, "");
+static_assert(std::is_nothrow_move_constructible<Response>::value, "");
+static_assert(std::is_nothrow_move_assignable<Response>::value, "");
+
+TEST(ResponseMoveTest, ConstructionTransfersResource) {
+  auto released = 0;
+  {
+    Response src;
+    set_counted_provider(src, released);
+    {
+      Response dst(std::move(src));
+      EXPECT_EQ(0, released);
+      EXPECT_TRUE(static_cast<bool>(dst.owned_provider_.provider));
+      EXPECT_FALSE(static_cast<bool>(src.owned_provider_.provider));
+    }
+    EXPECT_EQ(1, released);
+  }
+  EXPECT_EQ(1, released);
+}
+
+TEST(ResponseMoveTest, AssignmentReleasesTargetResource) {
+  auto src_released = 0;
+  auto dst_released = 0;
+  {
+    Response dst;
+    set_counted_provider(dst, dst_released);
+    {
+      Response src;
+      set_counted_provider(src, src_released);
+      dst = std::move(src);
+      EXPECT_EQ(1, dst_released);
+    }
+    EXPECT_EQ(0, src_released);
+  }
+  EXPECT_EQ(1, src_released);
+  EXPECT_EQ(1, dst_released);
+}
+
+TEST(ResponseMoveTest, SelfAssignmentKeepsResource) {
+  auto released = 0;
+  {
+    Response res;
+    set_counted_provider(res, released);
+    auto &self = res;
+    res = std::move(self);
+    EXPECT_EQ(0, released);
+    EXPECT_TRUE(static_cast<bool>(res.owned_provider_.provider));
+  }
+  EXPECT_EQ(1, released);
+}
+
+TEST(ResponseMoveTest, AssignmentFromSourceOwnedByTargetResource) {
+  auto owner = std::make_shared<Response>();
+  auto &src = *owner;
+  src.file_content_path_ = std::string(100, 'x');
+
+  Response dst;
+  set_unread_provider(dst, [owner](bool) {});
+  std::weak_ptr<Response> alive = owner;
+  owner.reset();
+
+  dst = std::move(src);
+  EXPECT_TRUE(alive.expired());
+  EXPECT_EQ(std::string(100, 'x'), dst.file_content_path_);
+}
+
+TEST(ResponseMoveTest, VectorGrowthKeepsResources) {
+  auto released = 0;
+  {
+    std::vector<Response> responses;
+    for (auto i = 0; i < 3; i++) {
+      responses.emplace_back();
+      set_counted_provider(responses.back(), released);
+    }
+    EXPECT_EQ(0, released);
+  }
+  EXPECT_EQ(3, released);
+}
+
+#ifndef CPPHTTPLIB_NO_EXCEPTIONS
+TEST(ResponseContentSourceTest, ReleaserExceptionReachesCallerOfSetContent) {
+  Response res;
+  set_unread_provider(res, [](bool) { throw std::runtime_error("releaser"); });
+
+  EXPECT_THROW(res.set_content("x", "text/plain"), std::runtime_error);
+}
+#endif
 
 TEST(LongPollingTest, ClientCloseDetection) {
   Server svr;

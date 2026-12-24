@@ -1953,6 +1953,41 @@ namespace detail {
 // `Response` stores one.
 enum class EncodingType { None = 0, Gzip, Brotli, Zstd };
 
+// A content provider together with the releaser of the resource it reads. The
+// releaser runs exactly once, so the pair can be moved but not copied, and a
+// moved-from object is always empty.
+class OwnedContentProvider {
+public:
+  OwnedContentProvider() = default;
+  OwnedContentProvider(const OwnedContentProvider &) = delete;
+  OwnedContentProvider &operator=(const OwnedContentProvider &) = delete;
+  OwnedContentProvider(OwnedContentProvider &&rhs) noexcept { swap(rhs); }
+  OwnedContentProvider &operator=(OwnedContentProvider &&rhs) noexcept {
+    // The old resource is released last; it may own `rhs`.
+    OwnedContentProvider tmp(std::move(rhs));
+    swap(tmp);
+    return *this;
+  }
+  ~OwnedContentProvider() { release(); }
+
+  void release() {
+    ContentProviderResourceReleaser fn;
+    fn.swap(releaser);
+    if (fn) { fn(success); }
+  }
+
+  ContentProvider provider;
+  ContentProviderResourceReleaser releaser;
+  bool success = false;
+
+private:
+  void swap(OwnedContentProvider &rhs) noexcept {
+    provider.swap(rhs.provider);
+    releaser.swap(rhs.releaser);
+    std::swap(success, rhs.success);
+  }
+};
+
 } // namespace detail
 
 struct Response {
@@ -2002,23 +2037,17 @@ struct Response {
   void set_file_content(const std::string &path);
 
   Response() = default;
-  Response(const Response &) = default;
-  Response &operator=(const Response &) = default;
+  // Not copyable: bind a reference (`const auto &r = *res;`) or move instead.
+  Response(const Response &) = delete;
+  Response &operator=(const Response &) = delete;
   Response(Response &&) = default;
   Response &operator=(Response &&) = default;
-  ~Response() {
-    if (content_provider_resource_releaser_) {
-      content_provider_resource_releaser_(content_provider_success_);
-    }
-  }
+  ~Response() = default;
 
   // private members...
   size_t content_length_ = 0;
-  ContentProvider content_provider_;
-  ContentProviderResourceReleaser content_provider_resource_releaser_;
   bool is_chunked_content_provider_ = false;
   bool is_file_content_provider_ = false;
-  bool content_provider_success_ = false;
   std::string file_content_path_;
   std::string file_content_content_type_;
 
@@ -2028,6 +2057,11 @@ struct Response {
   // `apply_ranges()` for a chunked content provider. `EncodingType::None`
   // for every other kind of response.
   detail::EncodingType content_coding_ = detail::EncodingType::None;
+
+  // Must stay the last member: a move assignment then takes everything else
+  // from the source before it releases the old resource, which may own the
+  // source, and the releaser runs while the other members are still alive.
+  detail::OwnedContentProvider owned_provider_;
 };
 
 enum class Error {
@@ -11336,7 +11370,8 @@ inline bool is_partial_content(const Request &req, const Response &res) {
 
 inline bool range_error(Request &req, Response &res) {
   if (is_partial_content(req, res)) {
-    if (res.body.empty() && res.content_provider_ && res.content_length_ == 0) {
+    if (res.body.empty() && res.owned_provider_.provider &&
+        res.content_length_ == 0) {
       req.ranges.clear();
       res.status = StatusCode::OK_200;
       return false;
@@ -11525,7 +11560,7 @@ write_multipart_ranges_data(Stream &strm, const Request &req, Response &res,
       [&](const std::string &token) { strm.write(token); },
       [&](const std::string &token) { strm.write(token); },
       [&](size_t offset, size_t length) {
-        return write_content(strm, res.content_provider_, offset, length,
+        return write_content(strm, res.owned_provider_.provider, offset, length,
                              is_shutting_down);
       });
 }
@@ -13416,20 +13451,17 @@ namespace detail {
 // A response has one content source: `body`, a content provider, or a file.
 // Each content setter calls this so that the one called last wins.
 inline void clear_content_provider(Response &res) {
-  auto releaser = std::move(res.content_provider_resource_releaser_);
-  auto success = res.content_provider_success_;
+  auto old = std::move(res.owned_provider_);
 
   res.content_length_ = 0;
-  res.content_provider_ = nullptr;
-  res.content_provider_resource_releaser_ = nullptr;
   res.is_chunked_content_provider_ = false;
   res.is_file_content_provider_ = false;
-  res.content_provider_success_ = false;
   res.content_coding_ = EncodingType::None;
   res.file_content_path_.clear();
   res.file_content_content_type_.clear();
 
-  if (releaser) { releaser(success); }
+  // Not left to the destructor, where an exception would terminate.
+  old.release();
 }
 
 inline void clear_content(Response &res) {
@@ -13452,7 +13484,7 @@ inline void set_content_type(Response &res, const std::string &content_type) {
 // was set. It came last, so it wins.
 inline void prefer_assigned_body(Response &res) {
   if (!res.body.empty() &&
-      (res.content_provider_ || !res.file_content_path_.empty())) {
+      (res.owned_provider_.provider || !res.file_content_path_.empty())) {
     clear_content_provider(res);
   }
 }
@@ -13479,7 +13511,7 @@ inline void set_framing_headers(const Request &req, Response &res,
 
   if (!body_allowed_for_status(res.status)) { return; }
 
-  if (res.content_provider_) {
+  if (res.owned_provider_.provider) {
     if (res.content_length_ == 0) {
       if (res.is_chunked_content_provider_) {
         res.set_header("Transfer-Encoding", "chunked");
@@ -13584,8 +13616,8 @@ inline void Response::set_content_provider(
   detail::set_content_type(*this, content_type);
 
   content_length_ = in_length;
-  if (in_length > 0) { content_provider_ = std::move(provider); }
-  content_provider_resource_releaser_ = std::move(resource_releaser);
+  if (in_length > 0) { owned_provider_.provider = std::move(provider); }
+  owned_provider_.releaser = std::move(resource_releaser);
 }
 
 inline void Response::set_content_provider(
@@ -13594,8 +13626,9 @@ inline void Response::set_content_provider(
   detail::clear_content(*this);
   detail::set_content_type(*this, content_type);
 
-  content_provider_ = detail::ContentProviderAdapter(std::move(provider));
-  content_provider_resource_releaser_ = std::move(resource_releaser);
+  owned_provider_.provider =
+      detail::ContentProviderAdapter(std::move(provider));
+  owned_provider_.releaser = std::move(resource_releaser);
 }
 
 inline void Response::set_chunked_content_provider(
@@ -15632,7 +15665,8 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
     res.set_header("Keep-Alive", s);
   }
 
-  if ((!res.body.empty() || res.content_length_ > 0 || res.content_provider_) &&
+  if ((!res.body.empty() || res.content_length_ > 0 ||
+       res.owned_provider_.provider) &&
       !res.has_header("Content-Type")) {
     res.set_header("Content-Type", "text/plain");
   }
@@ -15665,13 +15699,13 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
       req.method != "HEAD" && detail::body_allowed_for_status(res.status);
   auto body_is_separate = false;
   auto provider_done = false;
-  if (send_body && !res.body.empty() && !res.content_provider_) {
+  if (send_body && !res.body.empty() && !res.owned_provider_.provider) {
     if (res.body.size() < CPPHTTPLIB_SEND_BUFSIZ) {
       bstrm.write(res.body.data(), res.body.size());
     } else {
       body_is_separate = true;
     }
-  } else if (send_body && res.content_provider_ &&
+  } else if (send_body && res.owned_provider_.provider &&
              res.is_file_content_provider_ &&
              res.content_length_ < CPPHTTPLIB_SEND_BUFSIZ) {
     // A small file is read into the same buffer. Other providers may produce
@@ -15695,12 +15729,12 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
   }
 
   // Streaming body
-  if (send_body && res.content_provider_) {
+  if (send_body && res.owned_provider_.provider) {
     if (!provider_done &&
         !write_content_with_provider(strm, req, res, boundary, content_type)) {
       return false;
     }
-    res.content_provider_success_ = true;
+    res.owned_provider_.success = true;
   }
 
   return true;
@@ -15714,13 +15748,13 @@ Server::write_content_with_provider(Stream &strm, const Request &req,
 
   if (res.content_length_ > 0) {
     if (!detail::is_partial_content(req, res)) {
-      return detail::write_content(strm, res.content_provider_, 0,
+      return detail::write_content(strm, res.owned_provider_.provider, 0,
                                    res.content_length_, is_shutting_down);
     } else if (req.ranges.size() == 1) {
       auto offset_and_length = detail::get_range_offset_and_length(
           req.ranges[0], res.content_length_);
 
-      return detail::write_content(strm, res.content_provider_,
+      return detail::write_content(strm, res.owned_provider_.provider,
                                    offset_and_length.first,
                                    offset_and_length.second, is_shutting_down);
     } else {
@@ -15738,11 +15772,11 @@ Server::write_content_with_provider(Stream &strm, const Request &req,
         compressor = detail::make_unique<detail::nocompressor>();
       }
 
-      return detail::write_content_chunked(strm, res.content_provider_,
+      return detail::write_content_chunked(strm, res.owned_provider_.provider,
                                            is_shutting_down, *compressor);
     } else {
-      return detail::write_content_without_length(strm, res.content_provider_,
-                                                  is_shutting_down);
+      return detail::write_content_without_length(
+          strm, res.owned_provider_.provider, is_shutting_down);
     }
   }
 }
@@ -16415,7 +16449,7 @@ Server::static_file_encoding(const Request &req, const Response &res,
 inline bool Server::apply_static_file_compression(const Request &req,
                                                   Response &res) const {
   auto type = res.content_coding_;
-  if (type == detail::EncodingType::None || !res.content_provider_) {
+  if (type == detail::EncodingType::None || !res.owned_provider_.provider) {
     return false;
   }
 
@@ -16425,7 +16459,7 @@ inline bool Server::apply_static_file_compression(const Request &req,
   output_pre_compression_log(req, res);
 
   std::string compressed;
-  if (!detail::compress_content_provider(res.content_provider_,
+  if (!detail::compress_content_provider(res.owned_provider_.provider,
                                          res.content_length_, *compressor,
                                          compressed)) {
     return false;
@@ -16434,7 +16468,7 @@ inline bool Server::apply_static_file_compression(const Request &req,
   res.body.swap(compressed);
 
   // The provider was consumed in full, so its releaser hears about a success.
-  res.content_provider_success_ = true;
+  res.owned_provider_.success = true;
   detail::clear_content_provider(res);
 
   res.set_header("Content-Encoding", detail::encoding_name(type));
