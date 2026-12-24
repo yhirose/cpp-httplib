@@ -10783,6 +10783,7 @@ public:
   void set_boundary(std::string &&boundary) {
     boundary_ = std::move(boundary);
     dash_boundary_crlf_ = dash_ + boundary_ + crlf_;
+    dash_boundary_dash_ = dash_ + boundary_ + dash_;
     crlf_dash_boundary_ = crlf_ + dash_ + boundary_;
   }
 
@@ -10802,6 +10803,17 @@ public:
       switch (state_) {
       case 0: { // Initial boundary
         auto pos = buf_find(dash_boundary_crlf_);
+        // A form without any part is only a close delimiter, which is what
+        // browsers and this library's client send for an empty form.
+        if (pos > 0) {
+          auto close_pos = buf_find(dash_boundary_dash_);
+          if (close_pos < pos) {
+            buf_erase(close_pos + dash_boundary_dash_.size());
+            is_valid_ = true;
+            state_ = 5;
+            break;
+          }
+        }
         if (pos == buf_size()) {
           // Not found yet: keep only a possible partial boundary at the tail so
           // that a body which never contains the boundary cannot grow the
@@ -11023,6 +11035,7 @@ private:
   const std::string crlf_ = "\r\n";
   std::string boundary_;
   std::string dash_boundary_crlf_;
+  std::string dash_boundary_dash_;
   std::string crlf_dash_boundary_;
 
   size_t state_ = 0;
