@@ -28252,6 +28252,76 @@ static std::string compress_payload_for_parity(const std::string &in) {
   return out;
 }
 
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+// The last read may bring only the gzip trailer, which decompresses to nothing.
+TEST(PayloadMaxLengthDecompressionTest, ExactLimitWithTrailerReadSeparately) {
+  constexpr size_t limit = 100;
+  constexpr size_t trailer_len = 8;
+  std::string body;
+
+  // Each write is a chunk, and so a read of its own for the peer
+  auto provider = [&](size_t /*offset*/, DataSink &sink) {
+    auto split = body.size() - trailer_len;
+    sink.write(body.data(), split);
+    sink.write(body.data() + split, trailer_len);
+    sink.done();
+    return true;
+  };
+
+  Server svr;
+  svr.set_payload_max_length(limit);
+  svr.Post("/", [](const Request &req, Response &res) {
+    res.set_content(std::to_string(req.body.size()), "text/plain");
+  });
+  svr.Get("/", [&](const Request & /*req*/, Response &res) {
+    res.set_header("Content-Encoding", "gzip");
+    res.set_chunked_content_provider("application/octet-stream", provider);
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+  svr.wait_until_ready();
+
+  for (auto size : {limit, limit + 1}) {
+    SCOPED_TRACE(size);
+    auto fits = size <= limit;
+
+    const std::string plain(size, 'a');
+    body = compress_payload_for_parity<detail::gzip_compressor>(plain);
+
+    Client cli(HOST, port);
+    cli.set_payload_max_length(limit);
+
+    auto res = cli.Post("/", {{"Content-Encoding", "gzip"}}, provider,
+                        "application/octet-stream");
+    EXPECT_TRUE(res) << "Error: " << to_string(res.error());
+    if (res) {
+      EXPECT_EQ(fits ? StatusCode::OK_200 : StatusCode::PayloadTooLarge_413,
+                res->status);
+    }
+
+    auto expected = fits ? Error::Success : Error::ExceedMaxPayloadSize;
+
+    res = cli.Get("/");
+    EXPECT_EQ(expected, res.error());
+    if (res) { EXPECT_EQ(plain, res->body); }
+
+    std::string received;
+    res = cli.Get("/", [&](const char *data, size_t len) {
+      received.append(data, len);
+      return true;
+    });
+    EXPECT_EQ(expected, res.error());
+    if (res) { EXPECT_EQ(plain, received); }
+  }
+}
+#endif
+
 // Helper function for compression parity tests
 template <typename Compressor>
 static void test_compression_parity(const std::string &original,

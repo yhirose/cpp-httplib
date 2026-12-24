@@ -9788,6 +9788,13 @@ inline ReadContentResult read_content_with_length(
   return ReadContentResult::Success;
 }
 
+// A payload_max_length of 0 means no limit.
+inline bool exceeds_payload_max_length(size_t size, size_t n,
+                                       size_t payload_max_length) {
+  return payload_max_length > 0 &&
+         (size > payload_max_length || n > payload_max_length - size);
+}
+
 inline ReadContentResult
 read_content_without_length(Stream &strm, size_t payload_max_length,
                             ContentReceiverWithProgress out) {
@@ -9798,10 +9805,8 @@ read_content_without_length(Stream &strm, size_t payload_max_length,
     if (n == 0) { return ReadContentResult::Success; }
     if (n < 0) { return ReadContentResult::Error; }
 
-    // Check if adding this data would exceed the payload limit
-    if (payload_max_length > 0 &&
-        (r > payload_max_length ||
-         payload_max_length - r < static_cast<size_t>(n))) {
+    if (exceeds_payload_max_length(r, static_cast<size_t>(n),
+                                   payload_max_length)) {
       return ReadContentResult::PayloadTooLarge;
     }
 
@@ -9836,9 +9841,8 @@ inline ReadContentResult read_content_chunked(Stream &strm, T &x,
       return ReadContentResult::Success;
     }
 
-    if (payload_max_length > 0 &&
-        (total_len > payload_max_length ||
-         payload_max_length - total_len < static_cast<size_t>(n))) {
+    if (exceeds_payload_max_length(total_len, static_cast<size_t>(n),
+                                   payload_max_length)) {
       return ReadContentResult::PayloadTooLarge;
     }
 
@@ -9942,9 +9946,8 @@ bool prepare_content_receiver(T &x, int &status,
               buf, n, [&](const char *buf2, size_t n2) {
                 // Guard against zip-bomb: check
                 // decompressed size against limit.
-                if (payload_max_length > 0 &&
-                    (decompressed_size >= payload_max_length ||
-                     n2 > payload_max_length - decompressed_size)) {
+                if (exceeds_payload_max_length(decompressed_size, n2,
+                                               payload_max_length)) {
                   exceed_payload_max_length = true;
                   return false;
                 }
@@ -15800,9 +15803,8 @@ inline bool Server::read_content(Stream &strm, Request &req, Response &res) {
             // Limit decompressed body size to payload_max_length_ to protect
             // against "zip bomb" attacks where a small compressed payload
             // decompresses to a massive size.
-            if (payload_max_length_ > 0 &&
-                (req.body.size() >= payload_max_length_ ||
-                 n > payload_max_length_ - req.body.size())) {
+            if (detail::exceeds_payload_max_length(req.body.size(), n,
+                                                   payload_max_length_)) {
               return false;
             }
 
@@ -18939,9 +18941,8 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
                   [&](const char *buf, size_t n, size_t /*off*/,
                       size_t /*len*/) {
                     assert(res.body.size() + n <= res.body.max_size());
-                    if (payload_max_length_ > 0 &&
-                        (res.body.size() >= payload_max_length_ ||
-                         n > payload_max_length_ - res.body.size())) {
+                    if (detail::exceeds_payload_max_length(
+                            res.body.size(), n, payload_max_length_)) {
                       return false;
                     }
                     res.body.append(buf, n);
