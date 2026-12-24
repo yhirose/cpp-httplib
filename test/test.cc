@@ -17365,8 +17365,6 @@ TEST(ClientPayloadTest, OverLimitIsExceedMaxPayloadSize) {
 }
 
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
-// `payload_max_length` is not enforced on decompressed body in ContentReader
-// path.
 TEST(PayloadLimitBypassTest, StreamingGzipDecompression) {
   Server svr;
   const size_t LIMIT = 64 * 1024; // 64KB
