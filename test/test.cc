@@ -22746,6 +22746,90 @@ TEST(MultipartFormDataTest, ExcessivePartHeaders) {
   EXPECT_EQ(StatusCode::BadRequest_400, res->status);
 }
 
+TEST(MultipartFormDataTest, PartHeaderLengthLimitDoesNotDependOnReads) {
+  Server svr;
+  svr.Post("/post", [](const Request & /*req*/, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+  svr.wait_until_ready();
+
+  constexpr size_t limit = CPPHTTPLIB_HEADER_MAX_LENGTH;
+  const std::string content_type = "multipart/form-data; boundary=zzzz";
+  const std::string disposition =
+      "Content-Disposition: form-data; name=\"text1\"\r\n";
+  const std::string name = "X-Pad: ";
+
+  for (auto length : {limit, limit + 1}) {
+    for (auto is_first_line : {true, false}) {
+      const auto before =
+          "--zzzz\r\n" + (is_first_line ? std::string() : disposition);
+      const auto line = name + std::string(length - name.size(), 'a');
+      const auto body = before + line + "\r\n" +
+                        (is_first_line ? disposition : std::string()) +
+                        "\r\ntext1\r\n--zzzz--\r\n";
+      const auto line_end = before.size() + line.size();
+
+      auto expect_status = [&](const Result &res) {
+        ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+        EXPECT_EQ(length <= limit ? StatusCode::OK_200
+                                  : StatusCode::BadRequest_400,
+                  res->status);
+      };
+
+      SCOPED_TRACE("length " + std::to_string(length) + ", first line " +
+                   std::to_string(is_first_line));
+      Client cli(HOST, port);
+
+      {
+        // The preamble takes up the server's read buffer, so that the rest of
+        // the body comes in one read
+        SCOPED_TRACE("no split");
+        expect_status(
+            cli.Post("/post", std::string(4096, 'p') + body, content_type));
+      }
+
+      // Before the CR, between the CR and the LF, and after the LF
+      for (auto split : {line_end, line_end + 1, line_end + 2}) {
+        SCOPED_TRACE("split at line end + " + std::to_string(split - line_end));
+        expect_status(cli.Post(
+            "/post",
+            [&](size_t /*offset*/, DataSink &sink) {
+              // A read never spans two chunks
+              sink.write(body.data(), split);
+              sink.write(body.data() + split, body.size() - split);
+              sink.done();
+              return true;
+            },
+            content_type));
+      }
+    }
+  }
+
+  // A line already too long is refused without waiting for its end
+  std::string response;
+  ASSERT_TRUE(send_request(3,
+                           "POST /post HTTP/1.1\r\n"
+                           "Host: localhost\r\n"
+                           "Content-Type: " +
+                               content_type +
+                               "\r\n"
+                               "Content-Length: 1048576\r\n"
+                               "\r\n"
+                               "--zzzz\r\n" +
+                               std::string(limit + 2, 'a'),
+                           &response, port));
+  ASSERT_GE(response.size(), 12u) << "no response before the read timeout";
+  EXPECT_EQ("400", response.substr(9, 3));
+}
+
 TEST(MultipartFormDataTest, NoInitialBoundaryParsingIsNotQuadratic) {
   // A body that never contains the declared boundary must not be accumulated
   // while the parser waits for it. Buffering it would also make every read
