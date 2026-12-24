@@ -16576,6 +16576,114 @@ TEST(ResponseContentSourceTest, ReleaserExceptionReachesCallerOfSetContent) {
 }
 #endif
 
+namespace {
+
+struct ContentTypeSetter {
+  const char *name;
+  std::function<void(Response &, const std::string &)> set;
+};
+
+// Every setter that writes the Content-Type header field.
+const std::vector<ContentTypeSetter> &content_type_setters() {
+  static const std::vector<ContentTypeSetter> setters = {
+      {"set_content(const char *)",
+       [](Response &res, const std::string &type) {
+         res.set_content("x", 1, type);
+       }},
+      {"set_content(std::string)",
+       [](Response &res, const std::string &type) {
+         res.set_content("x", type);
+       }},
+      {"set_content_provider with length",
+       [](Response &res, const std::string &type) {
+         res.set_content_provider(
+             1, type, [](size_t, size_t, DataSink &) { return true; });
+       }},
+      {"set_content_provider without length",
+       [](Response &res, const std::string &type) {
+         res.set_content_provider(type,
+                                  [](size_t, DataSink &) { return true; });
+       }},
+      {"set_chunked_content_provider",
+       [](Response &res, const std::string &type) {
+         res.set_chunked_content_provider(
+             type, [](size_t, DataSink &) { return true; });
+       }},
+  };
+  return setters;
+}
+
+// Returns a string that lives only as long as the content of `res`.
+const std::string &set_provider_owning_string(Response &res) {
+  auto owner = std::make_shared<std::string>(100, 'x');
+  set_unread_provider(res, [owner](bool) {});
+  return *owner;
+}
+
+} // namespace
+
+TEST(ResponseContentSourceTest, ContentTypeFromCurrentHeader) {
+  for (const auto &setter : content_type_setters()) {
+    SCOPED_TRACE(setter.name);
+    Response res;
+    res.set_content("old", "text/html");
+    // Moves into the erased slot, so a stale reference reads "other".
+    res.set_header("X-Other", "other");
+    setter.set(res, res.headers.find("Content-Type")->second);
+    EXPECT_EQ("text/html", res.get_header_value("Content-Type"));
+  }
+
+  Response res;
+  res.set_content("old", "text/html");
+  res.set_header("X-Other", "other");
+  res.set_file_content("./file", res.headers.find("Content-Type")->second);
+  EXPECT_EQ("text/html", res.file_content_content_type_);
+}
+
+TEST(ResponseContentSourceTest, ContentTypeOwnedByReplacedResource) {
+  const std::string expected(100, 'x');
+  for (const auto &setter : content_type_setters()) {
+    SCOPED_TRACE(setter.name);
+    Response res;
+    setter.set(res, set_provider_owning_string(res));
+    EXPECT_EQ(expected, res.get_header_value("Content-Type"));
+  }
+
+  Response res;
+  res.set_file_content("./file", set_provider_owning_string(res));
+  EXPECT_EQ(expected, res.file_content_content_type_);
+}
+
+TEST(ResponseContentSourceTest, FilePathOwnedByReplacedResource) {
+  const std::string expected(100, 'x');
+  {
+    Response res;
+    res.set_file_content(set_provider_owning_string(res));
+    EXPECT_EQ(expected, res.file_content_path_);
+  }
+  {
+    Response res;
+    res.set_file_content(set_provider_owning_string(res), "text/plain");
+    EXPECT_EQ(expected, res.file_content_path_);
+  }
+}
+
+TEST(ResponseContentSourceTest, SetContentFromOwnBody) {
+  Response res;
+  res.body = "hello";
+  res.set_content(std::move(res.body), "text/html");
+  EXPECT_EQ("hello", res.body);
+}
+
+TEST(ResponseContentSourceTest, ContentTypeWithLineBreakIsRefused) {
+  for (const auto &setter : content_type_setters()) {
+    SCOPED_TRACE(setter.name);
+    Response res;
+    setter.set(res, "text/plain\r\nX-Injected: 1");
+    EXPECT_TRUE(res.headers.empty());
+  }
+}
+
 TEST(LongPollingTest, ClientCloseDetection) {
   Server svr;
 

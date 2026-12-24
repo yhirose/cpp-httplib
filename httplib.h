@@ -2016,25 +2016,25 @@ struct Response {
   size_t get_trailer_value_count(const std::string &key) const;
 
   void set_redirect(const std::string &url, int status = StatusCode::Found_302);
-  void set_content(const char *s, size_t n, const std::string &content_type);
-  void set_content(const std::string &s, const std::string &content_type);
-  void set_content(std::string &&s, const std::string &content_type);
+  // The strings are taken by value because a setter discards the old content,
+  // which they may refer to.
+  void set_content(const char *s, size_t n, std::string content_type);
+  void set_content(std::string s, std::string content_type);
 
   void set_content_provider(
-      size_t length, const std::string &content_type, ContentProvider provider,
+      size_t length, std::string content_type, ContentProvider provider,
       ContentProviderResourceReleaser resource_releaser = nullptr);
 
   void set_content_provider(
-      const std::string &content_type, ContentProviderWithoutLength provider,
+      std::string content_type, ContentProviderWithoutLength provider,
       ContentProviderResourceReleaser resource_releaser = nullptr);
 
   void set_chunked_content_provider(
-      const std::string &content_type, ContentProviderWithoutLength provider,
+      std::string content_type, ContentProviderWithoutLength provider,
       ContentProviderResourceReleaser resource_releaser = nullptr);
 
-  void set_file_content(const std::string &path,
-                        const std::string &content_type);
-  void set_file_content(const std::string &path);
+  void set_file_content(std::string path, std::string content_type);
+  void set_file_content(std::string path);
 
   Response() = default;
   // Not copyable: bind a reference (`const auto &r = *res;`) or move instead.
@@ -13475,9 +13475,11 @@ inline void replace_status(Response &res, int status) {
 }
 
 // The Content-Type of the old content goes with it.
-inline void set_content_type(Response &res, const std::string &content_type) {
+inline void set_content_type(Response &res, std::string content_type) {
   res.headers.erase("Content-Type");
-  res.set_header("Content-Type", content_type);
+  if (fields::is_field_value(content_type)) {
+    res.headers.emplace("Content-Type", std::move(content_type));
+  }
 }
 
 // `body` is public, so it can be assigned directly after a provider or a file
@@ -13591,29 +13593,23 @@ inline void Response::set_redirect(const std::string &url, int stat) {
 }
 
 inline void Response::set_content(const char *s, size_t n,
-                                  const std::string &content_type) {
+                                  std::string content_type) {
   body.assign(s, n); // Before the releaser runs; it may own `s`.
   detail::clear_content_provider(*this);
-  detail::set_content_type(*this, content_type);
+  detail::set_content_type(*this, std::move(content_type));
 }
 
-inline void Response::set_content(const std::string &s,
-                                  const std::string &content_type) {
-  set_content(s.data(), s.size(), content_type);
-}
-
-inline void Response::set_content(std::string &&s,
-                                  const std::string &content_type) {
+inline void Response::set_content(std::string s, std::string content_type) {
   body = std::move(s);
   detail::clear_content_provider(*this);
-  detail::set_content_type(*this, content_type);
+  detail::set_content_type(*this, std::move(content_type));
 }
 
 inline void Response::set_content_provider(
-    size_t in_length, const std::string &content_type, ContentProvider provider,
+    size_t in_length, std::string content_type, ContentProvider provider,
     ContentProviderResourceReleaser resource_releaser) {
   detail::clear_content(*this);
-  detail::set_content_type(*this, content_type);
+  detail::set_content_type(*this, std::move(content_type));
 
   content_length_ = in_length;
   if (in_length > 0) { owned_provider_.provider = std::move(provider); }
@@ -13621,10 +13617,10 @@ inline void Response::set_content_provider(
 }
 
 inline void Response::set_content_provider(
-    const std::string &content_type, ContentProviderWithoutLength provider,
+    std::string content_type, ContentProviderWithoutLength provider,
     ContentProviderResourceReleaser resource_releaser) {
   detail::clear_content(*this);
-  detail::set_content_type(*this, content_type);
+  detail::set_content_type(*this, std::move(content_type));
 
   owned_provider_.provider =
       detail::ContentProviderAdapter(std::move(provider));
@@ -13632,24 +13628,24 @@ inline void Response::set_content_provider(
 }
 
 inline void Response::set_chunked_content_provider(
-    const std::string &content_type, ContentProviderWithoutLength provider,
+    std::string content_type, ContentProviderWithoutLength provider,
     ContentProviderResourceReleaser resource_releaser) {
-  set_content_provider(content_type, std::move(provider),
+  set_content_provider(std::move(content_type), std::move(provider),
                        std::move(resource_releaser));
   is_chunked_content_provider_ = true;
 }
 
-inline void Response::set_file_content(const std::string &path,
-                                       const std::string &content_type) {
+inline void Response::set_file_content(std::string path,
+                                       std::string content_type) {
   detail::clear_content(*this);
   headers.erase("Content-Type");
 
-  file_content_path_ = path;
-  file_content_content_type_ = content_type;
+  file_content_path_ = std::move(path);
+  file_content_content_type_ = std::move(content_type);
 }
 
-inline void Response::set_file_content(const std::string &path) {
-  set_file_content(path, std::string());
+inline void Response::set_file_content(std::string path) {
+  set_file_content(std::move(path), std::string());
 }
 
 // Result implementation
