@@ -972,17 +972,17 @@ svr.set_keep_alive_timeout(10);  // Default is 5
 svr.set_keep_alive_parking(true); // Call it before listen()
 ```
 
-Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every `Server` from the start. If the event loop cannot be set up, the server serves as it does without it.
+Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every `Server` from the start. It takes effect with the default `ThreadPool`, and with a task queue of your own only if that [declares support for it](#override-the-default-thread-pool-with-yours). With any other queue, or if the event loop cannot be set up, the server serves as it does without it.
 
 By default, a kept-alive connection holds a worker thread while it waits for its next request, so connections beyond the thread count wait for one to be closed. With keep-alive parking, a connection waiting for its next request is handed to an event loop instead, and goes back to a worker when the request arrives. An idle connection then costs a socket and a few kilobytes instead of a thread, and connections that outnumber the threads take turns.
 
 With it:
 
 - Consecutive requests on a connection may run on different threads.
-- When the [max queued requests](#max-queued-requests) limit is reached, only a connection that has not been served yet (or, with `SSLServer`, has not finished its TLS handshake) is closed. An established one waits for room.
+- When the [max queued requests](#max-queued-requests) limit is reached, only a connection that has just been accepted is closed. One that comes back from the event loop with a request waits for room.
 - Handing the connection over to a worker adds roughly 10-20 µs to each request. It only shows when the client is as near as loopback and the handlers are very light: in our measurements, 2 connections on 2 threads served about a third fewer requests per second over loopback, but only a few percent fewer with a 250 µs round trip.
 - A handler, a content provider and a WebSocket still hold their thread while they run.
-- A subclass that overrides the private `process_and_close_socket()` is bypassed.
+- A subclass that overrides the private `process_and_close_socket()` still gets every accepted connection, once. A connection that the override serves itself holds its thread until it is closed.
 - `SSLServer` runs the TLS handshake on a worker when the client starts it. Until then the connection waits in the event loop and is closed at the keep-alive timeout, not the read timeout, and `ssl_last_error()` is not set for it.
 
 ### Client address behind a reverse proxy
@@ -1087,6 +1087,14 @@ svr.new_task_queue = [] {
   return new YourThreadPoolTaskQueue(12);
 };
 ```
+
+Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](#keep-alive-parking) needs more than that: it enqueues a connection again each time its next request arrives. It therefore stays off with your queue, even after `set_keep_alive_parking(true)`, until the queue declares that this is fine:
+
+```cpp
+  virtual bool supports_keep_alive_parking() const override { return true; }
+```
+
+Declare it if the queue only runs the tasks it is given, as a thread pool does. Do not if it takes a task for a whole connection, for example to limit or count connections, or to start a thread for each.
 
 ## Client
 
