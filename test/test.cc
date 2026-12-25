@@ -19548,8 +19548,6 @@ TEST(SSLClientServerTest, SSLConnectTimeout) {
   NoListenSSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE,
                         CLIENT_CA_CERT_FILE);
   ASSERT_TRUE(svr.is_valid());
-  // Keep-alive parking would bypass the override.
-  svr.set_keep_alive_parking(false);
 
   svr.Get("/test", [&](const Request &, Response &res) {
     res.set_content("test", "text/plain");
@@ -37528,22 +37526,77 @@ public:
       : pool_(threads, threads, max_queued), ok_(ok), full_(full) {}
 
   bool enqueue(std::function<void()> fn) override {
+    waiting++;
     auto queued = pool_.enqueue([this, fn]() {
+      waiting--;
       fn();
       // Holds the worker back from taking the next job.
       std::this_thread::sleep_for(std::chrono::milliseconds(pause_after_ms));
     });
+    if (!queued) { waiting--; }
     (queued ? ok_ : full_)++;
     return queued;
   }
   void shutdown() override { pool_.shutdown(); }
+  bool supports_keep_alive_parking() const override { return true; }
 
+  std::atomic<int> waiting{0}; // jobs that no worker has taken yet
   std::atomic<int> pause_after_ms{0};
 
 private:
   ThreadPool pool_;
   std::atomic<int> &ok_;
   std::atomic<int> &full_;
+};
+
+// A queue written before keep-alive parking: it declares nothing.
+class UndeclaredTaskQueue final : public TaskQueue {
+public:
+  explicit UndeclaredTaskQueue(std::atomic<int> &tasks)
+      : pool_(2), tasks_(tasks) {}
+
+  bool enqueue(std::function<void()> fn) override {
+    tasks_++;
+    return pool_.enqueue(std::move(fn));
+  }
+  void shutdown() override { pool_.shutdown(); }
+
+private:
+  ThreadPool pool_;
+  std::atomic<int> &tasks_;
+};
+
+// Serves nothing itself, only counts the connections it gets.
+class OverridingServer final : public Server {
+public:
+  std::atomic<int> connections{0};
+
+private:
+  bool process_and_close_socket(socket_t sock) override {
+    connections++;
+    detail::close_socket(sock);
+    return true;
+  }
+};
+
+// Reaches the private process_and_close_socket(), as some applications do to
+// have one Server serve the connections that another accepts.
+using ProcessAndCloseSocket = bool (Server::*)(socket_t);
+ProcessAndCloseSocket process_and_close_socket();
+template <ProcessAndCloseSocket F> struct ProcessAndCloseSocketAccess {
+  friend ProcessAndCloseSocket process_and_close_socket() { return F; }
+};
+template struct ProcessAndCloseSocketAccess<&Server::process_and_close_socket>;
+
+class DelegatingServer final : public Server {
+public:
+  explicit DelegatingServer(Server &target) : target_(target) {}
+
+private:
+  bool process_and_close_socket(socket_t sock) override {
+    return (target_.*parking_test::process_and_close_socket())(sock);
+  }
+  Server &target_;
 };
 
 // Holds handlers until it opens, or for 3 seconds at most.
@@ -37602,33 +37655,55 @@ TEST(KeepAliveParkingTest, FirstRequestWaitsForTheKeepAliveTimeout) {
   }
 }
 
-// Without parking, a request that arrived before stop() is still served when
-// its worker gets to it.
-TEST(KeepAliveParkingTest, RequestBeforeStopIsServedWithoutParking) {
+// A request that arrived before stop() is still served when its worker gets to
+// it, whether or not the event loop has noticed the stop.
+TEST(KeepAliveParkingTest, RequestBeforeStopIsServed) {
   using namespace parking_test;
-  std::atomic<int> ok{0}, full{0};
-  Server svr;
-  serve_ok(svr, [&] { return new CountingTaskQueue(1, 0, ok, full); }, false);
-  Gate gate;
-  svr.Get("/gate", [&](const Request &, Response &res) {
-    gate.wait();
-    res.set_content("ok", "text/plain");
-  });
-  RunningServer running(svr);
-  Sockets socks;
+  for (auto parking : {false, true}) {
+    SCOPED_TRACE(parking ? "parking" : "no parking");
+    std::atomic<int> ok{0}, full{0};
+    CountingTaskQueue *queue = nullptr;
+    Server svr;
+    serve_ok(
+        svr, [&] { return queue = new CountingTaskQueue(1, 0, ok, full); },
+        parking);
+    Gate handler, accept;
+    svr.Get("/gate", [&](const Request &, Response &res) {
+      handler.wait();
+      res.set_content("ok", "text/plain");
+    });
+    std::atomic<bool> hold_accept{false};
+    svr.set_accept_handler([&](socket_t) {
+      if (hold_accept) { accept.wait(); }
+      return true;
+    });
+    RunningServer running(svr);
+    auto open_gates = detail::scope_exit([&] {
+      handler.open();
+      accept.open();
+    });
+    Sockets socks;
 
-  // Hold the only worker, and queue a connection whose request has arrived.
-  auto held = socks.connect(running.port);
-  ASSERT_TRUE(send_get(held, "/gate"));
-  ASSERT_TRUE(wait_until([&] { return gate.entered() == 1; }, 2000));
-  auto waiting = socks.connect(running.port);
-  ASSERT_TRUE(send_get(waiting));
-  ASSERT_TRUE(wait_until([&] { return ok == 2; }, 2000));
+    // Hold the only worker, and queue a connection whose request has arrived.
+    auto held = socks.connect(running.port);
+    ASSERT_TRUE(send_get(held, "/gate"));
+    ASSERT_TRUE(wait_until([&] { return handler.entered() == 1; }, 2000));
+    auto waiting = socks.connect(running.port);
+    ASSERT_TRUE(send_get(waiting));
+    ASSERT_TRUE(wait_until([&] { return queue->waiting == 1; }, 2000));
 
-  svr.stop();
-  gate.open();
-  EXPECT_TRUE(receives_ok(held, 2000));
-  EXPECT_TRUE(receives_ok(waiting, 2000));
+    // Keep the accepting thread from noticing the stop.
+    hold_accept = true;
+    ASSERT_NE(INVALID_SOCKET, socks.connect(running.port));
+    ASSERT_TRUE(wait_until([&] { return accept.entered() == 1; }, 2000));
+
+    svr.stop();
+    handler.open();
+    EXPECT_TRUE(receives_ok(held, 2000));
+    detail::shutdown_socket(held); // the worker need not wait for it to close
+    EXPECT_TRUE(receives_ok(waiting, 2000));
+    detail::shutdown_socket(waiting);
+  }
 }
 
 TEST(KeepAliveParkingTest, IdleConnectionsDoNotHoldTheWorkers) {
@@ -37671,9 +37746,11 @@ TEST(KeepAliveParkingTest, IdleConnectionsTimeOutTogether) {
 TEST(KeepAliveParkingTest, EstablishedConnectionWaitsForAFullQueue) {
   using namespace parking_test;
   std::atomic<int> queued{0}, full{0};
+  CountingTaskQueue *queue = nullptr;
   Server svr;
   // One worker and room for one queued task.
-  serve_ok(svr, [&] { return new CountingTaskQueue(1, 1, queued, full); });
+  serve_ok(svr,
+           [&] { return queue = new CountingTaskQueue(1, 1, queued, full); });
 
   Gate gate;
   svr.Get("/block", [&](const Request &, Response &res) {
@@ -37687,6 +37764,10 @@ TEST(KeepAliveParkingTest, EstablishedConnectionWaitsForAFullQueue) {
   auto open_gate = detail::scope_exit([&] { gate.open(); });
   Sockets socks;
 
+  // S has not sent anything when the only worker takes it.
+  auto s = socks.connect(running.port);
+  ASSERT_TRUE(
+      wait_until([&] { return queued == 1 && queue->waiting == 0; }, 2000));
   auto a = socks.connect(running.port);
   ASSERT_TRUE(get_ok(a, 2000));
 
@@ -37698,17 +37779,20 @@ TEST(KeepAliveParkingTest, EstablishedConnectionWaitsForAFullQueue) {
   // A new connection C fills the queue.
   auto c = socks.connect(running.port);
   ASSERT_TRUE(send_get(c));
-  ASSERT_TRUE(wait_until([&] { return queued == 3; }, 2000));
+  ASSERT_TRUE(wait_until([&] { return queue->waiting == 1; }, 2000));
 
-  // A's next request finds the queue full, but A has been served before, so it
-  // waits instead of being cut off.
+  // The requests of A and S find the queue full, but both connections were
+  // taken in before, so they wait instead of being cut off. The queue is
+  // retried once per round of the event loop, so both are read by the third.
   ASSERT_TRUE(send_get(a));
-  ASSERT_TRUE(wait_until([&] { return full >= 1; }, 2000));
+  ASSERT_TRUE(send_get(s));
+  ASSERT_TRUE(wait_until([&] { return full >= 3; }, 2000));
 
   gate.open();
   EXPECT_TRUE(receives_ok(b, 2000));
   EXPECT_TRUE(receives_ok(c, 2000));
   EXPECT_TRUE(receives_ok(a, 2000));
+  EXPECT_TRUE(receives_ok(s, 2000));
 }
 
 TEST(KeepAliveParkingTest, BacklogIsRetriedOnceTheQueueHasRoom) {
@@ -37746,21 +37830,74 @@ TEST(KeepAliveParkingTest, BacklogIsRetriedOnceTheQueueHasRoom) {
   ASSERT_TRUE(send_get(socks.connect(running.port), "/second"));
   ASSERT_TRUE(wait_until([&] { return second.entered() == 1; }, 2000));
   ASSERT_TRUE(send_get(socks.connect(running.port), "/second"));
-  ASSERT_TRUE(wait_until([&] { return queued == 4; }, 2000));
+  ASSERT_TRUE(wait_until([&] { return queue->waiting == 1; }, 2000));
 
   // A's next request waits in the backlog.
   ASSERT_TRUE(send_get(a));
   ASSERT_TRUE(wait_until([&] { return full >= 1; }, 2000));
+  auto queued_before = queued.load();
 
   // B's worker finishes, then takes C off the queue only later, which makes
   // room for A.
   queue->pause_after_ms = 200;
   first.open();
-  EXPECT_TRUE(wait_until([&] { return queued == 5; }, 1000));
+  EXPECT_TRUE(wait_until([&] { return queued > queued_before; }, 1000));
   queue->pause_after_ms = 0;
 
   second.open();
   EXPECT_TRUE(receives_ok(a, 2000));
+}
+
+TEST(KeepAliveParkingTest, UndeclaredQueueGetsOneTaskPerConnection) {
+  using namespace parking_test;
+  std::atomic<int> tasks{0};
+  Server svr;
+  serve_ok(svr, [&] { return new UndeclaredTaskQueue(tasks); });
+  RunningServer running(svr);
+  Sockets socks;
+
+  auto sock = socks.connect(running.port);
+  for (int i = 0; i < 3; i++) {
+    // Long enough for a worker to give the connection back, if it did.
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(get_ok(sock, 2000));
+  }
+  EXPECT_EQ(1, tasks);
+}
+
+// Also for one that never sends anything, or an override that keeps count of
+// the connections loses track.
+TEST(KeepAliveParkingTest, OverrideGetsEachConnectionOnce) {
+  using namespace parking_test;
+  OverridingServer svr;
+  serve_ok(svr, threads(1));
+  RunningServer running(svr);
+  Sockets socks;
+
+  EXPECT_TRUE(sees_eof(socks.connect(running.port), in_ms(1000)));
+  EXPECT_EQ(1, svr.connections);
+  EXPECT_TRUE(get_refused(socks.connect(running.port), 1000));
+  EXPECT_EQ(2, svr.connections);
+}
+
+// A Server whose own event loop does not run has nowhere to park a connection.
+TEST(KeepAliveParkingTest, ServesForAnotherServerWithoutListening) {
+  using namespace parking_test;
+  Server target;
+  serve_ok(target, threads(1));
+  DelegatingServer svr(target);
+  svr.set_keep_alive_parking(true);
+
+  // Sent before the connection is accepted, since a Server that does not
+  // listen waits for a request only briefly.
+  Sockets socks;
+  auto sock = INVALID_SOCKET;
+  RunningServer running(svr, [&](int port) {
+    sock = socks.connect(port);
+    send_get(sock);
+  });
+  EXPECT_TRUE(receives_ok(sock, 1000));
+  detail::shutdown_socket(sock); // the worker need not wait for it to close
 }
 
 TEST(KeepAliveParkingTest, ZeroKeepAliveTimeoutServesTheFirstRequest) {

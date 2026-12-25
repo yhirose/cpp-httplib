@@ -2173,6 +2173,11 @@ public:
   virtual void shutdown() = 0;
 
   virtual void on_idle() {}
+
+  // A task serves one connection to its end. A queue that returns true lets
+  // set_keep_alive_parking() enqueue a connection once per turn instead: until
+  // it has to wait for its next request.
+  virtual bool supports_keep_alive_parking() const { return false; }
 };
 
 class ThreadPool final : public TaskQueue {
@@ -2185,6 +2190,7 @@ public:
 
   bool enqueue(std::function<void()> fn) override;
   void shutdown() override;
+  bool supports_keep_alive_parking() const override { return true; }
 
 private:
   void worker(bool is_dynamic);
@@ -2629,7 +2635,7 @@ private:
   bool parking_loop(TaskQueue &task_queue);
   bool admit_accepted_socket(socket_t sock) const;
   struct PlainConnection;
-  void resume_connection(std::shared_ptr<KeepAliveConnection> conn);
+  bool serve_turn(std::shared_ptr<KeepAliveConnection> conn, bool readable);
   bool abandon_listen_socket();
 
   bool routing(Request &req, Response &res, Stream &strm,
@@ -14903,18 +14909,24 @@ struct Server::KeepAliveConnection {
   virtual bool open() { return true; }
   // Serves requests while they come: serve_on() with the transport's stream.
   virtual bool serve() = 0;
-  // Before it is parked. Nothing is buffered then.
+  // Before an open connection is parked. Nothing is buffered then.
   virtual void release_buffers() {}
   // Before the socket of an open connection is closed, e.g. to send TLS
   // close_notify.
   virtual void shut_down(bool /*graceful*/) {}
 
-  // On a worker, with parking once the event loop has seen the socket
-  // readable. Afterwards turn.park tells whether it may be parked again.
-  bool resume() {
+  // On a worker. `readable` once the event loop has seen the socket readable.
+  // Afterwards turn.park tells whether it may be parked.
+  bool resume(bool readable) {
     turn = Turn();
+    turn.woken = readable;
     return svr.serve_guarded([this]() {
       if (!opened) {
+        // With parking, nothing is opened for a client that has sent nothing.
+        if (!wait_in_place) {
+          if (!wait_for_next_request()) { return false; }
+          turn.woken = true;
+        }
         detail::get_remote_ip_and_port(sock, remote_addr, remote_port);
         detail::get_local_ip_and_port(sock, local_addr, local_port);
         if (!open()) { return false; }
@@ -14971,7 +14983,8 @@ struct Server::KeepAliveConnection {
       turn.woken = false;
       return true;
     }
-    if (svr.is_stopping()) { return false; }
+    // A new connection's request may have arrived before the stop.
+    if (opened && svr.is_stopping()) { return false; }
     // Waiting here for a slow client would keep the worker from others.
     turn.park = detail::select_read(sock, 0, 0) <= 0;
     return !turn.park;
@@ -14979,7 +14992,7 @@ struct Server::KeepAliveConnection {
 
   // A worker's time with it, from resume() until it is parked or closed.
   struct Turn {
-    bool woken = true;
+    bool woken = false;
     bool park = false;
     bool websocket_upgraded = false;
   };
@@ -15047,7 +15060,7 @@ struct Server::ParkingState {
   bool give_back(Connection conn) {
     {
       std::lock_guard<std::mutex> guard(mutex);
-      if (closed) { return false; }
+      if (!running) { return false; }
       returned.push_back(std::move(conn));
     }
     poller->wake();
@@ -15095,7 +15108,7 @@ struct Server::ParkingState {
     std::vector<Connection> left;
     {
       std::lock_guard<std::mutex> guard(mutex);
-      closed = true;
+      running = false;
       left.swap(returned);
     }
     for (auto &conn : parked) {
@@ -15114,7 +15127,7 @@ struct Server::ParkingState {
 
   std::mutex mutex;
   std::vector<Connection> returned;
-  bool closed = false;
+  std::atomic<bool> running{false}; // changed under `mutex`
 
   std::list<Connection> parked;
   std::list<Connection> backlog;
@@ -16202,9 +16215,10 @@ inline bool Server::listen_internal() {
   {
     std::unique_ptr<TaskQueue> task_queue(new_task_queue());
 
-    ret = keep_alive_parking_ && parking_->open_poller()
-              ? parking_loop(*task_queue)
-              : accept_loop(*task_queue);
+    auto parking = keep_alive_parking_ &&
+                   task_queue->supports_keep_alive_parking() &&
+                   parking_->open_poller();
+    ret = parking ? parking_loop(*task_queue) : accept_loop(*task_queue);
 
     task_queue->shutdown();
   }
@@ -17078,12 +17092,12 @@ inline void Server::close_unopened(socket_t sock) const {
   }
 }
 
+// While parking_loop() runs, it may get the connection back instead of having
+// it closed.
 inline bool Server::process_and_close_socket(socket_t sock) {
   auto conn = new_keep_alive_connection(sock);
-  conn->wait_in_place = true;
-  auto ret = conn->resume();
-  conn->close_served(ret);
-  return ret;
+  conn->wait_in_place = !(parking_ && parking_->running);
+  return serve_turn(std::move(conn), false);
 }
 
 // After accept() failed for good. Takes the descriptor out of svr_sock_
@@ -17116,7 +17130,7 @@ inline bool Server::parking_loop(TaskQueue &task_queue) {
   poller.wait(0, ready); // drops a wake() left from an earlier stop()
   {
     std::lock_guard<std::mutex> guard(st.mutex);
-    st.closed = false;
+    st.running = true;
   }
 
   // Publish the listening socket before checking that stop() has not taken it,
@@ -17149,21 +17163,7 @@ inline bool Server::parking_loop(TaskQueue &task_queue) {
     }
   };
   auto dispatch = [&](const Connection &conn) {
-    return task_queue.enqueue([this, conn]() { resume_connection(conn); });
-  };
-  // The only way into the queue besides the backlog, which nothing overtakes.
-  // When the queue is full, a new connection is turned away, as accept_loop()
-  // does, and an established one waits in the backlog, since closing it would
-  // lose its request. A TaskQueue gives no sign when it has room again, so the
-  // backlog is retried every check_interval.
-  auto submit = [&](Connection conn) {
-    if (st.backlog.empty() && dispatch(conn)) { return; }
-    if (conn->opened) {
-      st.backlog.push_back(std::move(conn));
-      return;
-    }
-    conn->close_idle();
-    output_error_log(Error::ResourceExhaustion, nullptr);
+    return task_queue.enqueue([this, conn]() { serve_turn(conn, true); });
   };
 
   std::vector<Connection> returned;
@@ -17216,13 +17216,27 @@ inline bool Server::parking_loop(TaskQueue &task_queue) {
           // Some platforms make it non-blocking like the listening socket.
           detail::set_nonblocking(sock, false);
           if (!admit_accepted_socket(sock)) { continue; }
-          park(new_keep_alive_connection(sock), now);
+          // Handed over at once, as by accept_loop(), since a subclass may
+          // serve the connection itself. When the queue is full, a new
+          // connection is turned away.
+          if (!st.backlog.empty() || !task_queue.enqueue([this, sock]() {
+                process_and_close_socket(sock);
+              })) {
+            detail::drain_and_close_socket(sock, 0);
+            output_error_log(Error::ResourceExhaustion, nullptr);
+          }
           if (idle.count() > 0) { next_idle = now + idle; }
         }
         continue;
       }
 
-      submit(st.unpark(token));
+      // A connection taken in before waits for room in the queue, since closing
+      // it would lose its request. A TaskQueue gives no sign when it has room,
+      // so the backlog is retried every check_interval.
+      auto conn = st.unpark(token);
+      if (!st.backlog.empty() || !dispatch(conn)) {
+        st.backlog.push_back(std::move(conn));
+      }
     }
     if (fatal) { break; }
 
@@ -17252,16 +17266,18 @@ Server::new_keep_alive_connection(socket_t sock) {
   return std::make_shared<PlainConnection>(sock, *this);
 }
 
-inline void
-Server::resume_connection(std::shared_ptr<KeepAliveConnection> conn) {
-  auto &st = *parking_;
+// Serves a connection until it has to wait for its next request. The event loop
+// then gets it back if it runs; otherwise the connection is closed.
+inline bool Server::serve_turn(std::shared_ptr<KeepAliveConnection> conn,
+                               bool readable) {
   auto &c = *conn;
-  auto ret = c.resume();
+  auto ret = c.resume(readable);
   if (c.turn.park) {
-    c.release_buffers(); // it may stay idle for long
-    if (st.give_back(conn)) { return; }
+    if (c.opened) { c.release_buffers(); } // it may stay idle for long
+    if (parking_->give_back(conn)) { return true; }
   }
   c.close_served(ret);
+  return ret;
 }
 
 inline void Server::output_log(const Request &req, const Response &res) const {
@@ -20804,9 +20820,9 @@ inline bool ssl_free_buffers_is_safe(unsigned long version) {
 } // namespace detail
 #endif
 
-// The connection of SSLServer. The worker that first resumes it runs the
-// handshake, so with parking one that has not sent its ClientHello yet waits
-// in the event loop like an idle connection.
+// The connection of SSLServer. The worker that opens it runs the handshake, so
+// with parking one that has not sent its ClientHello yet waits in the event
+// loop like an idle connection.
 struct SSLServer::TlsConnection final : Server::KeepAliveConnection {
   TlsConnection(socket_t s, SSLServer &server)
       : KeepAliveConnection(s, server), ssl_svr(server) {}

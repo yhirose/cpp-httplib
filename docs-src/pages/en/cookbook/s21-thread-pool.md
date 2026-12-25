@@ -55,6 +55,14 @@ svr.new_task_queue = [] { return new MyTaskQueue(12); };
 
 Handy when you already have a thread pool in your project and want to keep thread management unified.
 
+Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](../s20-keep-alive) enqueues a connection again each time its next request arrives, so it stays off with your own queue until the queue declares that this is fine. Add this to `MyTaskQueue`:
+
+```cpp
+bool supports_keep_alive_parking() const override { return true; }
+```
+
+Declare it if the queue only runs the tasks it is given, as a thread pool does. Don't if it takes a task for a whole connection, for example to limit or count connections.
+
 ## Compile-time tuning
 
 You can set the defaults with macros if you want compile-time configuration.
