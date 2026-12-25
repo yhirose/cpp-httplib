@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 #include <gtest/gtest.h>
@@ -37693,6 +37694,46 @@ TEST(KeepAliveParkingTest, ZeroKeepAliveTimeoutServesTheFirstRequest) {
   });
   EXPECT_TRUE(receives_ok(sock, 1000));
 }
+
+#ifndef _WIN32
+// Processes forked after the setup serve one listening socket together.
+TEST(KeepAliveParkingTest, ServesInForkedProcesses) {
+  using namespace parking_test;
+  Server svr;
+  serve_ok(svr, threads(2));
+  auto port = svr.bind_to_any_port("127.0.0.1");
+  ASSERT_GT(port, 0);
+
+  std::vector<pid_t> children;
+  auto se = detail::scope_exit([&] {
+    for (auto pid : children) {
+      ::kill(pid, SIGKILL);
+      ::waitpid(pid, nullptr, 0);
+    }
+    svr.stop();
+  });
+  for (int i = 0; i < 2; i++) {
+    auto pid = ::fork();
+    if (pid == 0) {
+      svr.listen_after_bind();
+      ::_exit(0);
+    }
+    ASSERT_GT(pid, 0);
+    children.push_back(pid);
+  }
+
+  Sockets socks;
+  for (int i = 0; i < 30; i++) {
+    ASSERT_NE(INVALID_SOCKET, socks.connect(port));
+  }
+  for (auto sock : socks.socks) {
+    ASSERT_TRUE(send_get(sock));
+  }
+  for (auto sock : socks.socks) {
+    ASSERT_TRUE(receives_ok(sock, 2000));
+  }
+}
+#endif
 
 TEST(KeepAliveParkingTest, StopClosesParkedConnectionsPromptly) {
   using namespace parking_test;
