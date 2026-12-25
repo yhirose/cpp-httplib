@@ -37448,6 +37448,16 @@ std::chrono::steady_clock::time_point in_ms(int ms) {
   return std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
 }
 
+// Lets a worker that drains the connection see its end at once. On macOS,
+// shutdown_socket() fails to once the server has half-closed.
+void half_close(socket_t sock) {
+#ifdef _WIN32
+  ::shutdown(sock, SD_SEND);
+#else
+  ::shutdown(sock, SHUT_WR);
+#endif
+}
+
 bool readable_by(socket_t sock,
                  std::chrono::steady_clock::time_point deadline) {
   auto left = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -37700,9 +37710,9 @@ TEST(KeepAliveParkingTest, RequestBeforeStopIsServed) {
     svr.stop();
     handler.open();
     EXPECT_TRUE(receives_ok(held, 2000));
-    detail::shutdown_socket(held); // the worker need not wait for it to close
+    half_close(held); // the worker need not wait for it to close
     EXPECT_TRUE(receives_ok(waiting, 2000));
-    detail::shutdown_socket(waiting);
+    half_close(waiting);
   }
 }
 
@@ -37880,7 +37890,7 @@ TEST(KeepAliveParkingTest, OverrideGetsEachConnectionOnce) {
   EXPECT_EQ(2, svr.connections);
 }
 
-// A Server whose own event loop does not run has nowhere to park a connection.
+// The target does not listen, so its event loop never runs.
 TEST(KeepAliveParkingTest, ServesForAnotherServerWithoutListening) {
   using namespace parking_test;
   Server target;
@@ -37897,7 +37907,7 @@ TEST(KeepAliveParkingTest, ServesForAnotherServerWithoutListening) {
     send_get(sock);
   });
   EXPECT_TRUE(receives_ok(sock, 1000));
-  detail::shutdown_socket(sock); // the worker need not wait for it to close
+  half_close(sock); // the worker need not wait for it to close
 }
 
 TEST(KeepAliveParkingTest, ZeroKeepAliveTimeoutServesTheFirstRequest) {

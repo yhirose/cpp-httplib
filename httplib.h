@@ -14905,7 +14905,7 @@ struct Server::KeepAliveConnection {
   }
 
   // On a worker before the first request, e.g. for a TLS handshake. False
-  // closes the connection. One that reads from the socket clears turn.woken.
+  // closes the connection. One that reads from the socket clears turn.readable.
   virtual bool open() { return true; }
   // Serves requests while they come: serve_on() with the transport's stream.
   virtual bool serve() = 0;
@@ -14919,13 +14919,13 @@ struct Server::KeepAliveConnection {
   // Afterwards turn.park tells whether it may be parked.
   bool resume(bool readable) {
     turn = Turn();
-    turn.woken = readable;
+    turn.readable = readable;
     return svr.serve_guarded([this]() {
       if (!opened) {
         // With parking, nothing is opened for a client that has sent nothing.
         if (!wait_in_place) {
           if (!wait_for_next_request()) { return false; }
-          turn.woken = true;
+          turn.readable = true;
         }
         detail::get_remote_ip_and_port(sock, remote_addr, remote_port);
         detail::get_local_ip_and_port(sock, local_addr, local_port);
@@ -14978,9 +14978,9 @@ struct Server::KeepAliveConnection {
       return detail::keep_alive(svr.svr_sock_, sock,
                                 svr.keep_alive_timeout_sec_);
     }
-    // The event loop saw the socket readable just before this ran.
-    if (turn.woken) {
-      turn.woken = false;
+    // The socket was seen readable just before this ran.
+    if (turn.readable) {
+      turn.readable = false;
       return true;
     }
     // A new connection's request may have arrived before the stop.
@@ -14992,7 +14992,7 @@ struct Server::KeepAliveConnection {
 
   // A worker's time with it, from resume() until it is parked or closed.
   struct Turn {
-    bool woken = false;
+    bool readable = false;
     bool park = false;
     bool websocket_upgraded = false;
   };
@@ -20833,9 +20833,9 @@ struct SSLServer::TlsConnection final : Server::KeepAliveConnection {
     if (ssl_svr.is_stopping()) { return false; }
     session = ssl_svr.start_session(sock);
     if (!session) { return false; }
-    // The handshake has read what the event loop saw, so a client that sends
-    // nothing after it is parked instead of being waited for.
-    turn.woken = false;
+    // The handshake has read what made the socket readable, so a client that
+    // sends nothing after it is parked instead of being waited for.
+    turn.readable = false;
     return true;
   }
 
