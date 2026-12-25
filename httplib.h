@@ -8258,8 +8258,9 @@ inline bool create_socket_pair(socket_t sv[2]) {
     if (a != INVALID_SOCKET) { close_socket(a); }
     return false;
   }
-  sv[0] = a;
-  sv[1] = b;
+  // wake() writes to sv[1], so that is the end with TCP_NODELAY.
+  sv[0] = b;
+  sv[1] = a;
   return true;
 #else
 #ifdef SOCK_CLOEXEC
