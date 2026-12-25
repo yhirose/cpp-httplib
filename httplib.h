@@ -14998,8 +14998,15 @@ struct Server::ParkingState {
   using Token = detail::Poller::Token;
   using Connection = std::shared_ptr<KeepAliveConnection>;
 
-  // Kept for the Server's life, so that stop() can wake() it without a lock.
+  // Made by the first listen() rather than before it, since a poller cannot be
+  // shared with a fork()ed process. Then kept for the Server's life, so that
+  // stop() can wake() it without a lock.
   std::unique_ptr<detail::Poller> poller;
+
+  bool open_poller() {
+    if (!poller) { poller = detail::make_poller(); }
+    return poller != nullptr;
+  }
 
   // The listening socket while parking_loop() watches it. Whichever of stop()
   // and parking_loop() takes it out of here decides who closes it, so that it
@@ -15448,13 +15455,7 @@ inline Server &Server::set_idle_interval(time_t sec, time_t usec) {
 
 inline Server &Server::set_keep_alive_parking(bool on) {
   // Never destroyed once made: stop() may use it from another thread.
-  if (on && !parking_) {
-    auto poller = detail::make_poller();
-    if (poller) {
-      parking_.reset(new ParkingState());
-      parking_->poller = std::move(poller);
-    }
-  }
+  if (on && !parking_) { parking_.reset(new ParkingState()); }
   keep_alive_parking_ = on;
   return *this;
 }
@@ -16180,8 +16181,9 @@ inline bool Server::listen_internal() {
   {
     std::unique_ptr<TaskQueue> task_queue(new_task_queue());
 
-    ret = keep_alive_parking_ && parking_ ? parking_loop(*task_queue)
-                                          : accept_loop(*task_queue);
+    ret = keep_alive_parking_ && parking_->open_poller()
+              ? parking_loop(*task_queue)
+              : accept_loop(*task_queue);
 
     task_queue->shutdown();
   }
