@@ -22995,6 +22995,56 @@ TEST(MultipartFormDataTest, InitialBoundarySplitAfterLongPreamble) {
                             "\r\n--zzzz--\r\n");
 }
 
+TEST(MultipartFormDataTest, FormWithoutParts) {
+  auto handled = 0;
+
+  Server svr;
+  svr.Post("/post", [&](const Request &req, Response &) {
+    EXPECT_TRUE(req.is_multipart_form_data());
+    EXPECT_TRUE(req.form.fields.empty());
+    EXPECT_TRUE(req.form.files.empty());
+    handled++;
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+    ASSERT_FALSE(svr.is_running());
+  });
+
+  svr.wait_until_ready();
+
+  Client cli(HOST, port);
+
+  auto res = cli.Post("/post", UploadFormDataItems{});
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+
+  for (const char *body : {"--zzzz--\r\n", "--zzzz--", "\r\n--zzzz--\r\n",
+                           "preamble\r\n--zzzz--\r\nepilogue"}) {
+    res = cli.Post("/post", body, "multipart/form-data; boundary=zzzz");
+    ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+    EXPECT_EQ(StatusCode::OK_200, res->status) << body;
+  }
+  EXPECT_EQ(5, handled);
+
+  // The close delimiter may straddle a read boundary
+  res = cli.Post(
+      "/post",
+      [](size_t, DataSink &sink) {
+        sink.write("--zzzz-", 7);
+        sink.write("-\r\n", 3);
+        sink.done();
+        return true;
+      },
+      "multipart/form-data; boundary=zzzz");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ(6, handled);
+}
+
 TEST(MultipartFormDataTest, BoundaryLengthLimitIsEnforced) {
   // The received boundary was only checked for being non-empty, so it could be
   // as long as a header is allowed to be. The parser scans the body for
