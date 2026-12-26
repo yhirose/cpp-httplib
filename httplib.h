@@ -16043,8 +16043,10 @@ inline bool Server::handle_file_request(Request &req, Response &res) {
         // Relative, so "//dir" cannot name another host; "./" keeps a ':'
         // in the name from reading as a scheme.
         auto name = req.path.substr(req.path.rfind('/') + 1);
-        res.set_redirect("./" + encode_path_component(name) + "/",
-                         StatusCode::MovedPermanently_301);
+        auto location = "./" + encode_path_component(name) + "/";
+        auto query = detail::query_of(req.target);
+        if (!query.empty()) { location += "?" + query; }
+        res.set_redirect(location, StatusCode::MovedPermanently_301);
         return true;
       }
 
