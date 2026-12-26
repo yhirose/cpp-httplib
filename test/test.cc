@@ -4098,7 +4098,6 @@ TEST(ClientStopTest, ReusingTheClientDoesNotUndoAnSSEStop) {
   cli.set_read_timeout(std::chrono::seconds(3));
   sse::SSEClient sse(cli, "/events");
   // Stop and start another request before the SSE request reads its response.
-  // The second request resets the client's stop flag even if its write fails.
   auto writes = 0;
   cli.set_header_writer([&](Stream &strm, Headers &headers) -> ssize_t {
     if (++writes != 1) { return -1; }
@@ -4111,6 +4110,71 @@ TEST(ClientStopTest, ReusingTheClientDoesNotUndoAnSSEStop) {
   ended.get();
   EXPECT_EQ(2, writes);
 }
+
+TEST(ClientStopTest, ReusingTheClientDoesNotUndoAStop) {
+  SilentListener listener(2);
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  auto writes = 0;
+  cli.set_header_writer([&](Stream &strm, Headers &headers) -> ssize_t {
+    if (++writes != 1) { return -1; }
+    cli.stop();
+    EXPECT_EQ(Error::Write, cli.Get("/next").error());
+    return detail::write_headers(strm, headers);
+  });
+  auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(cli.open_stream("GET", "/").is_valid());
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+  EXPECT_EQ(2, writes);
+}
+
+TEST(ClientStopTest, StopEndsTheRequestsWaitingForTheirTurn) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  auto get = [&] { return cli.Get("/").error(); };
+  auto running = std::async(std::launch::async, get);
+  auto peer = listener.accept();
+  auto close_peer = detail::scope_exit([&] { detail::close_socket(peer); });
+  ASSERT_TRUE(receives_a_byte(peer));
+  std::promise<void> started;
+  auto waiting = std::async(std::launch::async, [&] {
+    started.set_value();
+    return get();
+  });
+  started.get_future().wait();
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  cli.stop();
+  EXPECT_EQ(std::future_status::ready,
+            waiting.wait_for(std::chrono::seconds(2)));
+  EXPECT_NE(Error::Success, running.get());
+  EXPECT_EQ(Error::Canceled, waiting.get());
+}
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+// The content provider runs before the request goes out
+TEST(ClientStopTest, StopWhileTheBodyIsCompressedEndsTheRequest) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  cli.set_compress(true);
+  auto res = cli.Post(
+      "/", 1,
+      [&](size_t, size_t, DataSink &sink) {
+        cli.stop();
+        return sink.write("a", 1);
+      },
+      "text/plain");
+  EXPECT_EQ(Error::Canceled, res.error());
+}
+#endif
 
 // The stream holds the socket while it waits for the head, out of the reach
 // of shutdown()

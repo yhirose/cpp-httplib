@@ -3216,13 +3216,35 @@ protected:
   std::thread::id socket_requests_are_from_thread_ = std::thread::id();
   bool socket_should_be_closed_when_request_is_done_ = false;
 
-  // Set by stop(), cleared as a send() or an open_stream() starts. Its waits
-  // poll it: shutdown() does not reach a connection being opened, nor wake a
-  // read on Windows.
-  std::atomic<bool> stop_requested_{false};
+  // stop() ends the calls made before it, so each compares the count with the
+  // one it started with. Its waits poll that: shutdown() does not reach a
+  // connection being opened, nor wake a read on Windows.
+  std::atomic<size_t> stop_count_{0};
+  // These two are of the call that holds request_mutex_
+  size_t stop_count_at_start_ = 0;
+  size_t request_lock_depth_ = 0;
   std::function<bool()> stop_interrupt() const {
-    return [this] { return stop_requested_.load(); };
+    auto at_start = stop_count_at_start_;
+    return [this, at_start] { return stop_count_ != at_start; };
   }
+
+  // The only way to take request_mutex_. A call starts before it waits for the
+  // mutex, and the calls nested in it end with it.
+  class RequestLock {
+  public:
+    explicit RequestLock(ClientImpl &cli) : RequestLock(cli, cli.stop_count_) {}
+    RequestLock(ClientImpl &cli, size_t stop_count)
+        : cli_(cli), guard_(cli.request_mutex_) {
+      if (cli_.request_lock_depth_++ == 0) {
+        cli_.stop_count_at_start_ = stop_count;
+      }
+    }
+    ~RequestLock() { cli_.request_lock_depth_--; }
+
+  private:
+    ClientImpl &cli_;
+    std::lock_guard<std::recursive_mutex> guard_;
+  };
 
   std::atomic<size_t> tls_settings_version_{0};
 
@@ -3341,12 +3363,10 @@ private:
 
   void transfer_socket_ownership_to_handle(StreamHandle &handle);
   StreamHandle open_stream_(const std::string &method, const std::string &path,
-                            const Headers &headers,
-                            const std::function<bool()> &interrupted,
+                            const Headers &headers, size_t stop_count,
                             const std::string &body = {},
                             const std::string &content_type = {});
-  StreamHandle open_stream_(Request &req,
-                            const std::function<bool()> &interrupted);
+  StreamHandle open_stream_(Request &req, size_t stop_count);
   void add_credential_headers(Request &req);
   std::string proxy_target_prefix() const;
 
@@ -5661,7 +5681,11 @@ inline void SSEClient::stop() {
 inline void SSEClient::run_event_loop() {
   auto reconnect_count = 0;
 
-  while (running_.load()) {
+  for (;;) {
+    // Before the check, so that a stop() after it ends the request
+    auto stop_count = client_.cli_->stop_count_.load();
+    if (!running_.load()) { break; }
+
     // Build headers, including Last-Event-ID if we have one
     Headers request_headers;
     {
@@ -5674,10 +5698,10 @@ inline void SSEClient::run_event_loop() {
 
     // Open streaming connection. An event stream has no end, so each event is
     // bounded instead of the whole body.
-    auto interrupted = [this] { return !running_.load(); };
     auto handle =
-        client_.cli_->open_stream_("GET", path_, request_headers, interrupted);
+        client_.cli_->open_stream_("GET", path_, request_headers, stop_count);
     handle.body_reader_.payload_max_length = 0;
+    auto interrupted = [this] { return !running_.load(); };
     if (handle.stream_) { handle.stream_->set_read_interrupt(interrupted); }
     stream::Result result{std::move(handle)};
 
@@ -17579,8 +17603,9 @@ inline bool ClientImpl::prepare_socket(
     std::unique_lock<std::mutex> &guard,
     std::chrono::time_point<std::chrono::steady_clock> start_time,
     Response &res, bool &success, Error &error) {
+  auto stopped = stop_interrupt();
   auto opened = true;
-  if (!socket_reusable()) {
+  if (!stopped() && !socket_reusable()) {
     Socket socket;
     guard.unlock();
     opened = ensure_socket_connection(socket, error);
@@ -17593,7 +17618,7 @@ inline bool ClientImpl::prepare_socket(
     socket_ = socket;
   }
 
-  if (stop_requested_) {
+  if (stopped()) {
     disconnect(/*gracefully=*/false);
     error = Error::Canceled;
     success = false;
@@ -17644,15 +17669,12 @@ inline bool ClientImpl::read_response_line(Stream &strm, const Request &req,
 }
 
 inline bool ClientImpl::send(Request &req, Response &res, Error &error) {
-  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
+  RequestLock request_lock(*this);
   // A same-origin redirect and a digest retry send through here again. Only
   // the call the caller made reports a failure, once, with its request.
   auto outermost = send_depth_++ == 0;
   auto se = detail::scope_exit([&] { send_depth_--; });
-  if (outermost) {
-    error = Error::Success;
-    stop_requested_ = false;
-  }
+  if (outermost) { error = Error::Success; }
 
   auto ret = send_(req, res, error);
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -17751,7 +17773,7 @@ inline Result ClientImpl::send_(Request &&req) {
   auto error = Error::Success;
 #ifdef CPPHTTPLIB_SSL_ENABLED
   // Hold the request lock until the Result has read this request's TLS error
-  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
+  RequestLock request_lock(*this);
 #endif
   auto ret = send(req, *res, error);
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -17815,13 +17837,14 @@ ClientImpl::open_stream(const std::string &method, const std::string &path,
                         const std::string &content_type) {
   return open_stream_(method,
                       params.empty() ? path : append_query_params(path, params),
-                      headers, nullptr, body, content_type);
+                      headers, stop_count_, body, content_type);
 }
 
-inline ClientImpl::StreamHandle ClientImpl::open_stream_(
-    const std::string &method, const std::string &path, const Headers &headers,
-    const std::function<bool()> &interrupted, const std::string &body,
-    const std::string &content_type) {
+inline ClientImpl::StreamHandle
+ClientImpl::open_stream_(const std::string &method, const std::string &path,
+                         const Headers &headers, size_t stop_count,
+                         const std::string &body,
+                         const std::string &content_type) {
   // Encode the target exactly like the buffered send path does, so that the
   // same `path` produces the same request line through either API.
   Request req;
@@ -17832,31 +17855,25 @@ inline ClientImpl::StreamHandle ClientImpl::open_stream_(
 
   prepare_default_headers(req, true, content_type);
 
-  auto handle = open_stream_(req, interrupted);
+  auto handle = open_stream_(req, stop_count);
   // Like a buffered request, a stream that fails to open is reported once
   if (handle.error != Error::Success) { output_error_log(handle.error, &req); }
   return handle;
 }
 
-inline ClientImpl::StreamHandle
-ClientImpl::open_stream_(Request &req,
-                         const std::function<bool()> &interrupted) {
+inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req,
+                                                         size_t stop_count) {
   StreamHandle handle;
   handle.response = detail::make_unique<Response>();
   handle.error = Error::Success;
 
   handle.connection_ = detail::make_unique<ClientConnection>();
 
+  std::function<bool()> stopped;
   {
     // A request in flight uses socket_ without holding socket_mutex_
-    std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
-    if (send_depth_ == 0) { stop_requested_ = false; }
-    // After the reset, which clears a stop() made before this call
-    if (interrupted && interrupted()) {
-      handle.error = Error::Canceled;
-      handle.response.reset();
-      return handle;
-    }
+    RequestLock request_lock(*this, stop_count);
+    stopped = stop_interrupt();
     std::unique_lock<std::mutex> guard(socket_mutex_);
 
     auto success = true;
@@ -17889,11 +17906,8 @@ ClientImpl::open_stream_(Request &req,
 
   auto &strm = *handle.stream_;
 
-  // Only for the head, as the handle may outlive this client. Another request
-  // can clear stop_requested_, so ask the caller too.
-  strm.set_read_interrupt([this, &interrupted] {
-    return stop_requested_.load() || (interrupted && interrupted());
-  });
+  // Only for the head, as the handle may outlive this client
+  strm.set_read_interrupt(stopped);
   auto release_interrupt =
       detail::scope_exit([&] { strm.set_read_interrupt(nullptr); });
 
@@ -18891,10 +18905,9 @@ inline Result ClientImpl::send_with_content_provider_and_receiver(
 
   auto error = Error::Success;
 
-#ifdef CPPHTTPLIB_SSL_ENABLED
-  // Hold the request lock until the Result has read this request's TLS error
-  std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
-#endif
+  // From before the content provider runs until the Result has read this
+  // request's TLS error
+  RequestLock request_lock(*this);
   auto res = send_with_content_provider_and_receiver(
       req, body, content_length, std::move(content_provider),
       std::move(content_provider_without_length), content_type,
@@ -19979,7 +19992,7 @@ inline Result ClientImpl::Options(const std::string &path,
 inline void ClientImpl::stop() {
   std::lock_guard<std::mutex> guard(socket_mutex_);
 
-  stop_requested_ = true;
+  stop_count_++;
 
   // If there is anything ongoing right now, the ONLY thread-safe thing we can
   // do is to shutdown_socket, so that threads using this socket suddenly
