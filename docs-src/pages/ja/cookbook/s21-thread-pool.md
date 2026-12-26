@@ -42,11 +42,12 @@ svr.new_task_queue = [] {
 ```cpp
 class MyTaskQueue : public httplib::TaskQueue {
 public:
-  MyTaskQueue(size_t n) { pool_.start_with_thread_count(n); }
+  MyTaskQueue(size_t n) : n_(n) { pool_.start_with_thread_count(n); }
   bool enqueue(std::function<void()> fn) override { return pool_.post(std::move(fn)); }
   void shutdown() override { pool_.shutdown(); }
 
 private:
+  size_t n_;
   MyThreadPool pool_;
 };
 
@@ -55,13 +56,13 @@ svr.new_task_queue = [] { return new MyTaskQueue(12); };
 
 既存のスレッドプールライブラリがあるなら、そちらに委譲できるので、プロジェクト内でスレッド管理を統一したいときに便利です。
 
-1つのタスクは1つの接続を最後まで処理するので、`enqueue()`は受け入れた接続ごとに1回呼ばれます。[Keep-Aliveのパーキング](../s20-keep-alive)は、次のリクエストが届くたびに接続をキューに入れ直します。そのため、独自のキューでは、それでよいとキューが宣言するまで有効になりません。宣言するには、`MyTaskQueue`に次の1行を足します。
+1つのタスクは1つの接続を最後まで処理するので、`enqueue()`は受け入れた接続ごとに1回呼ばれます。[Keep-Aliveのパーキング](../s20-keep-alive)は、イベントループに預けた接続にリクエストが届くたびに、その接続をキューに入れ直します。また、接続の数がスレッド数を超えたかどうかを知る必要があります。そのため、独自のキューでは、このサーバーのタスクを同時にいくつ実行できるかをキューが返すまで有効になりません。`MyTaskQueue`に次の1行を足します。
 
 ```cpp
-bool supports_keep_alive_parking() const override { return true; }
+size_t max_threads() const override { return n_; }
 ```
 
-スレッドプールのように、渡されたタスクを実行するだけのキューなら宣言してかまいません。接続数を制限したり数えたりするために、1タスクを1接続とみなしているキューでは宣言しないでください。
+スレッドプールのように、渡されたタスクを実行するだけのキューなら足してかまいません。接続数を制限したり数えたりするために、1タスクを1接続とみなしているキューや、`enqueue()`の中でタスクを実行するキューでは足さないでください。
 
 ## ビルド時の調整
 

@@ -37448,6 +37448,12 @@ std::chrono::steady_clock::time_point in_ms(int ms) {
   return std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
 }
 
+// For a pause so short that a sleep may take much longer.
+void spin_us(int us) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+  while (std::chrono::steady_clock::now() < until) {}
+}
+
 // Lets a worker that drains the connection see its end at once. On macOS,
 // shutdown_socket() fails to once the server has half-closed.
 void half_close(socket_t sock) {
@@ -37548,8 +37554,11 @@ public:
     return queued;
   }
   void shutdown() override { pool_.shutdown(); }
-  bool supports_keep_alive_parking() const override { return true; }
+  size_t max_threads() const override {
+    return pool_.max_threads() + missing_threads;
+  }
 
+  size_t missing_threads = 0;  // as if the system could not start them
   std::atomic<int> waiting{0}; // jobs that no worker has taken yet
   std::atomic<int> pause_after_ms{0};
 
@@ -37557,6 +37566,30 @@ private:
   ThreadPool pool_;
   std::atomic<int> &ok_;
   std::atomic<int> &full_;
+};
+
+// One thread and no queue: it turns down a task that would have to wait.
+class HandOffTaskQueue final : public TaskQueue {
+public:
+  bool enqueue(std::function<void()> fn) override {
+    if (busy_.exchange(true)) {
+      waiting = 1;
+      return false;
+    }
+    waiting = 0;
+    return pool_.enqueue([this, fn]() {
+      fn();
+      busy_ = false;
+    });
+  }
+  void shutdown() override { pool_.shutdown(); }
+  size_t max_threads() const override { return pool_.max_threads(); }
+
+  std::atomic<int> waiting{0};
+
+private:
+  ThreadPool pool_{1};
+  std::atomic<bool> busy_{false};
 };
 
 // A queue written before keep-alive parking: it declares nothing.
@@ -37733,6 +37766,223 @@ TEST(KeepAliveParkingTest, IdleConnectionsDoNotHoldTheWorkers) {
 
   EXPECT_TRUE(get_ok(socks.connect(running.port), 1000));
   EXPECT_TRUE(get_ok(served, 1000));
+}
+
+// Parking is only for when the connections outnumber the threads.
+TEST(KeepAliveParkingTest, ConnectionKeepsItsThreadWhileThereIsOneForEach) {
+  using namespace parking_test;
+  std::atomic<int> queued{0}, full{0};
+  Server svr;
+  serve_ok(svr, [&] { return new CountingTaskQueue(2, 0, queued, full); });
+  RunningServer running(svr);
+  Sockets socks;
+
+  auto a = socks.connect(running.port);
+  auto b = socks.connect(running.port);
+  // Longer than a worker waits for a connection that it is about to park.
+  auto pause_and_get = [&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    return get_ok(a, 2000) && get_ok(b, 2000);
+  };
+  // Not at once: a worker may let go while another one takes its task.
+  auto keep_their_threads = [&] {
+    return wait_until(
+        [&] {
+          // One that was parked is queued once more.
+          if (!get_ok(a, 2000) || !get_ok(b, 2000)) { return false; }
+          auto before = queued.load();
+          return pause_and_get() && queued == before;
+        },
+        1000);
+  };
+  EXPECT_TRUE(keep_their_threads());
+
+  // One more, and they take turns.
+  auto extra = socks.connect(running.port);
+  ASSERT_TRUE(get_ok(extra, 2000));
+  auto before = queued.load();
+  ASSERT_TRUE(pause_and_get());
+  EXPECT_GT(queued, before);
+
+  half_close(extra);
+  EXPECT_TRUE(sees_eof(extra, in_ms(1000)));
+  EXPECT_TRUE(keep_their_threads());
+}
+
+// A pool that outlives the server may destroy a task after it.
+TEST(KeepAliveParkingTest, TaskMayOutliveTheServer) {
+  using namespace parking_test;
+  struct KeepingTaskQueue final : TaskQueue {
+    explicit KeepingTaskQueue(std::vector<std::function<void()>> &tasks)
+        : tasks_(tasks), pool_(1) {}
+    bool enqueue(std::function<void()> fn) override {
+      tasks_.push_back(fn);
+      return pool_.enqueue(std::move(fn));
+    }
+    void shutdown() override { pool_.shutdown(); }
+    size_t max_threads() const override { return pool_.max_threads(); }
+
+    std::vector<std::function<void()>> &tasks_;
+    ThreadPool pool_;
+  };
+  std::vector<std::function<void()>> tasks;
+  {
+    Server svr;
+    serve_ok(svr, [&] { return new KeepingTaskQueue(tasks); });
+    RunningServer running(svr);
+    Sockets socks;
+    auto a = socks.connect(running.port);
+    auto b = socks.connect(running.port);
+    for (auto i = 0; i < 2; i++) {
+      EXPECT_TRUE(get_ok(a, 2000));
+      EXPECT_TRUE(get_ok(b, 2000));
+    }
+  }
+  EXPECT_GT(tasks.size(), 2u); // some came from the event loop
+  tasks.clear();
+}
+
+// Waiting briefly on the worker saves the way through the event loop.
+TEST(KeepAliveParkingTest, RequestsInARowStayOnTheWorker) {
+  using namespace parking_test;
+  std::atomic<int> queued{0}, full{0};
+  Server svr;
+  serve_ok(svr, [&] { return new CountingTaskQueue(1, 0, queued, full); });
+  RunningServer running(svr);
+  Sockets socks;
+
+  // More connections than threads, or it would keep the worker anyway.
+  ASSERT_TRUE(get_ok(socks.connect(running.port), 2000));
+  auto sock = socks.connect(running.port);
+  const auto requests = 50;
+  for (auto i = 0; i < requests; i++) {
+    ASSERT_TRUE(get_ok(sock, 2000));
+    // Long enough for the worker to look for the next request.
+    spin_us(200);
+  }
+  // A slow machine may miss the wait now and then.
+  EXPECT_LT(queued, requests / 2);
+}
+
+TEST(KeepAliveParkingTest, WorkerDoesNotWaitForAClientThatPauses) {
+  using namespace parking_test;
+  std::atomic<int> queued{0}, full{0};
+  Server svr;
+  serve_ok(svr, [&] { return new CountingTaskQueue(1, 0, queued, full); });
+  RunningServer running(svr);
+  Sockets socks;
+
+  // More connections than threads, or it would keep the worker anyway.
+  ASSERT_TRUE(get_ok(socks.connect(running.port), 2000));
+  auto sock = socks.connect(running.port);
+  ASSERT_TRUE(get_ok(sock, 2000));
+  auto queued_before = queued.load();
+  const auto pauses = 4;
+  for (auto i = 0; i < pauses; i++) {
+    // Longer than the worker waits, on Windows too.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    ASSERT_TRUE(get_ok(sock, 2000));
+    // The worker has let go of it by then, so this one is queued too.
+    spin_us(200);
+    ASSERT_TRUE(get_ok(sock, 2000));
+  }
+  // A slow machine may miss one.
+  EXPECT_GE(queued - queued_before, pauses * 2 - 1);
+}
+
+// Whether the other connection waits in the queue or was turned down by it.
+TEST(KeepAliveParkingTest, BusyConnectionMakesWayForOthers) {
+  using namespace parking_test;
+  for (auto hand_off : {false, true}) {
+    SCOPED_TRACE(hand_off ? "turned down" : "queued");
+    std::atomic<int> queued{0}, full{0};
+    std::atomic<int> *waiting = nullptr;
+    Server svr;
+    serve_ok(svr, [&]() -> TaskQueue * {
+      if (hand_off) {
+        auto queue = new HandOffTaskQueue();
+        waiting = &queue->waiting;
+        return queue;
+      }
+      auto queue = new CountingTaskQueue(1, 0, queued, full);
+      waiting = &queue->waiting;
+      return queue;
+    });
+    svr.set_keep_alive_max_count(0); // no limit
+    std::atomic<int> served{0}, served_first{0};
+    svr.Get("/busy", [&](const Request &, Response &res) {
+      served++;
+      if (*waiting > 0) { served_first++; }
+      res.set_content("ok", "text/plain");
+    });
+    RunningServer running(svr);
+    Sockets socks;
+
+    auto other = socks.connect(running.port);
+    ASSERT_TRUE(get_ok(other, 2000));
+    // Turned down as long as the worker waits for the other's next request.
+    auto busy = INVALID_SOCKET;
+    ASSERT_TRUE(wait_until(
+        [&] {
+          busy = socks.connect(running.port);
+          return get_ok(busy, 2000);
+        },
+        2000));
+    std::atomic<bool> done{false};
+    std::thread t([&] {
+      while (!done && send_get(busy, "/busy") && receives_ok(busy, 2000)) {}
+    });
+    EXPECT_TRUE(wait_until([&] { return served > 0; }, 2000));
+
+    const auto requests = 5;
+    for (auto i = 0; i < requests; i++) {
+      EXPECT_TRUE(get_ok(other, 2000));
+      // Until the worker has let go of it.
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    done = true;
+    t.join();
+    // Mostly the one being served when the other arrives. Thousands without.
+    EXPECT_LT(served_first, requests * 50);
+  }
+}
+
+TEST(KeepAliveParkingTest, BusyConnectionMakesWayForANewOne) {
+  using namespace parking_test;
+  Server svr;
+  serve_ok(svr, threads(1));
+  svr.set_keep_alive_max_count(0); // no limit
+  RunningServer running(svr);
+  Sockets socks;
+
+  auto busy = socks.connect(running.port);
+  ASSERT_TRUE(get_ok(busy, 2000));
+  std::atomic<bool> done{false};
+  std::thread t([&] {
+    while (!done && get_ok(busy, 2000)) {}
+  });
+  EXPECT_TRUE(get_ok(socks.connect(running.port), 1000));
+  done = true;
+  t.join();
+}
+
+// The queue then has fewer threads than it says.
+TEST(KeepAliveParkingTest, IdleConnectionMakesWayWhenAThreadIsMissing) {
+  using namespace parking_test;
+  std::atomic<int> queued{0}, full{0};
+  Server svr;
+  serve_ok(svr, [&] {
+    auto queue = new CountingTaskQueue(1, 0, queued, full);
+    queue->missing_threads = 3;
+    return queue;
+  });
+  RunningServer running(svr);
+  Sockets socks;
+
+  auto idle = socks.connect(running.port);
+  ASSERT_TRUE(get_ok(idle, 2000));
+  EXPECT_TRUE(get_ok(socks.connect(running.port), 1000));
+  EXPECT_TRUE(get_ok(idle, 1000));
 }
 
 TEST(KeepAliveParkingTest, IdleConnectionsTimeOutTogether) {
