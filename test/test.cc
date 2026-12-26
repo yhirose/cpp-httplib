@@ -38034,7 +38034,10 @@ TEST(KeepAliveParkingTest, BusyConnectionMakesWayForOthers) {
         2000));
     std::atomic<bool> done{false};
     std::thread t([&] {
-      while (!done && send_get(busy, "/busy") && receives_ok(busy, 2000)) {}
+      while (!done && send_get(busy, "/busy") && receives_ok(busy, 2000)) {
+        // Or its next request may be there before the worker looks.
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+      }
     });
     EXPECT_TRUE(wait_until([&] { return served > 0; }, 2000));
 
@@ -38046,8 +38049,8 @@ TEST(KeepAliveParkingTest, BusyConnectionMakesWayForOthers) {
     }
     done = true;
     t.join();
-    // Mostly the one being served when the other arrives. Thousands without.
-    EXPECT_LT(served_first, requests * 50);
+    // Mostly the one being served when the other arrives. Hundreds without.
+    EXPECT_LT(served_first, requests * 10);
   }
 }
 
@@ -38063,7 +38066,9 @@ TEST(KeepAliveParkingTest, BusyConnectionMakesWayForANewOne) {
   ASSERT_TRUE(get_ok(busy, 2000));
   std::atomic<bool> done{false};
   std::thread t([&] {
-    while (!done && get_ok(busy, 2000)) {}
+    while (!done && get_ok(busy, 2000)) {
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
   });
   EXPECT_TRUE(get_ok(socks.connect(running.port), 1000));
   done = true;
