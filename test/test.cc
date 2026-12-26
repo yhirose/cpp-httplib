@@ -4065,6 +4065,53 @@ TEST_F(ConnectRaceTest, StopEndsARacingConnect) {
 }
 #endif
 
+// A request waiting for a response keeps the SSE worker from opening its
+// stream until stop() ends that request. The worker must not then connect.
+TEST(ClientStopTest, StopBeforeTheSSEStreamOpens) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  std::atomic<int> connections{0};
+  Client cli("127.0.0.1", listener.port);
+  cli.set_socket_options([&](socket_t) { connections++; });
+  cli.set_read_timeout(std::chrono::seconds(3));
+  auto request = std::async(std::launch::async, [&] { cli.Get("/"); });
+  auto peer = listener.accept();
+  auto close_peer = detail::scope_exit([&] { detail::close_socket(peer); });
+  ASSERT_NE(INVALID_SOCKET, peer);
+  ASSERT_TRUE(receives_a_byte(peer));
+
+  sse::SSEClient sse(cli, "/events");
+  sse.start_async();
+  // Give the worker time to queue behind the request.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  sse.stop();
+  request.get();
+  EXPECT_EQ(1, connections.load());
+}
+
+TEST(ClientStopTest, ReusingTheClientDoesNotUndoAnSSEStop) {
+  SilentListener listener(2);
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  sse::SSEClient sse(cli, "/events");
+  // Stop and start another request before the SSE request reads its response.
+  // The second request resets the client's stop flag even if its write fails.
+  auto writes = 0;
+  cli.set_header_writer([&](Stream &strm, Headers &headers) -> ssize_t {
+    if (++writes != 1) { return -1; }
+    sse.stop();
+    EXPECT_EQ(Error::Write, cli.Get("/next").error());
+    return detail::write_headers(strm, headers);
+  });
+  auto ended = std::async(std::launch::async, [&] { sse.start(); });
+  EXPECT_EQ(std::future_status::ready, ended.wait_for(std::chrono::seconds(2)));
+  ended.get();
+  EXPECT_EQ(2, writes);
+}
+
 // The stream holds the socket while it waits for the head, out of the reach
 // of shutdown()
 TEST(ClientStopTest, StopEndsTheWaitForTheHeadOfAStream) {
