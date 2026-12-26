@@ -30525,7 +30525,10 @@ TEST_F(SSEIntegrationTest, OnErrorCallback) {
   sse.set_max_reconnect_attempts(1);
 
   sse.start_async();
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  // Windows takes about 2 seconds to report a refused connection
+  for (int i = 0; i < 500 && !error_called.load(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
   sse.stop();
 
   EXPECT_TRUE(error_called.load());
