@@ -5629,7 +5629,7 @@ inline void SSEClient::stop() {
   {
     std::lock_guard<std::mutex> lock(async_thread_mutex_);
     running_.store(false);
-    // A callback runs on the worker itself. Leave it for the owner to join.
+    // A callback cannot join its own thread.
     if (async_thread_.get_id() != std::this_thread::get_id()) {
       worker = std::move(async_thread_);
     }
