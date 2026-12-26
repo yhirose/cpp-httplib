@@ -30511,27 +30511,21 @@ TEST_F(SSEIntegrationTest, OnEventForSpecificTypes) {
 TEST_F(SSEIntegrationTest, OnErrorCallback) {
   // Connect to a non-existent port
   Client client("localhost", 59999);
+  // Windows takes about 2 seconds to report a refused connection
+  client.set_connection_timeout(std::chrono::milliseconds(100));
   sse::SSEClient sse(client, "/events");
 
-  std::atomic<bool> error_called{false};
-  Error received_error = Error::Success;
-
+  auto received_error = Error::Success;
   sse.on_error([&](Error err) {
-    error_called.store(true);
     received_error = err;
+    sse.stop();
   });
 
   sse.set_reconnect_interval(50);
   sse.set_max_reconnect_attempts(1);
 
-  sse.start_async();
-  // Windows takes about 2 seconds to report a refused connection
-  for (int i = 0; i < 500 && !error_called.load(); ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  sse.stop();
+  sse.start();
 
-  EXPECT_TRUE(error_called.load());
   EXPECT_NE(received_error, Error::Success);
 }
 
