@@ -619,7 +619,7 @@ svr.set_accept_handler([](socket_t sock) {
 ```
 
 > [!NOTE]
-> The handler runs on the thread that accepts connections, so a slow handler delays every new connection. With `set_keep_alive_parking(true)`, that thread also hands out the next requests on kept-alive connections, so those wait too. The server owns `sock` and closes it after a refusal, so the handler must not close it. If the handler throws, the connection is closed and the error logger receives `Error::UserCallbackException`.
+> The handler runs on the thread that accepts connections, so a slow handler delays every new connection. With `set_keep_alive_parking(true)`, that thread also hands out the next requests on kept-alive connections once the connections outnumber the threads, so those wait too. The server owns `sock` and closes it after a refusal, so the handler must not close it. If the handler throws, the connection is closed and the error logger receives `Error::UserCallbackException`.
 
 ### Handler execution order
 
@@ -972,18 +972,23 @@ svr.set_keep_alive_timeout(10);  // Default is 5
 svr.set_keep_alive_parking(true); // Call it before listen()
 ```
 
-Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every `Server` from the start. It takes effect with the default `ThreadPool`, and with a task queue of your own only if that [declares support for it](#override-the-default-thread-pool-with-yours). With any other queue, or if the event loop cannot be set up, the server serves as it does without it.
+Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every `Server` from the start. It takes effect with the default `ThreadPool`, and with a task queue of your own only if that [tells how many threads it has](#override-the-default-thread-pool-with-yours). With any other queue, or if the event loop cannot be set up, the server serves as it does without it.
 
-By default, a kept-alive connection holds a worker thread while it waits for its next request, so connections beyond the thread count wait for one to be closed. With keep-alive parking, a connection waiting for its next request is handed to an event loop instead, and goes back to a worker when the request arrives. An idle connection then costs a socket and a few kilobytes instead of a thread, and connections that outnumber the threads take turns.
+By default, a kept-alive connection holds a worker thread while it waits for its next request, so connections beyond the thread count wait for one to be closed. Keep-alive parking changes that once the connections outnumber the threads: a connection waiting for its next request is then handed to an event loop, and goes back to a worker when the request arrives. An idle connection costs a socket and some memory instead of a thread, and the connections take turns. As long as there is a thread for every connection, each keeps its own as before.
 
-With it:
+With it, once the connections outnumber the threads:
 
-- Consecutive requests on a connection may run on different threads.
 - When the [max queued requests](#max-queued-requests) limit is reached, only a connection that has just been accepted is closed. One that comes back from the event loop with a request waits for room.
-- Handing the connection over to a worker adds roughly 10-20 µs to each request. It only shows when the client is as near as loopback and the handlers are very light: in our measurements, 2 connections on 2 threads served about a third fewer requests per second over loopback, but only a few percent fewer with a 250 µs round trip.
+- Handing the connection over to a worker adds roughly 10-20 µs to a request that takes the way through the event loop. It only shows when the client is as near as loopback and the handlers are very light: in our measurements, 64 connections sending without a pause to 32 threads got about 10-25% fewer requests per second over loopback, and fewer still when other programs kept every core busy.
+- To save that, a worker waits about a millisecond (about 16 on Windows) for the next request of a client that sent its last one at once, unless another connection is waiting for a thread.
+- An idle connection takes well under a kilobyte of the process's memory, and about 30 KB with TLS (OpenSSL 3.5; more with a library that cannot free the buffers of an idle session). The threads no longer limit how many there are.
 - A handler, a content provider and a WebSocket still hold their thread while they run.
+
+Whether or not the connections outnumber the threads:
+
+- Consecutive requests on a connection may run on different threads, though rarely while there is a thread for every connection.
 - A subclass that overrides the private `process_and_close_socket()` still gets every accepted connection, once. A connection that the override serves itself holds its thread until it is closed.
-- `SSLServer` runs the TLS handshake on a worker when the client starts it. Until then the connection waits in the event loop and is closed at the keep-alive timeout, not the read timeout, and `ssl_last_error()` is not set for it.
+- `SSLServer` runs the TLS handshake on a worker when the client starts it. Until then the connection waits like an idle one and is closed at the keep-alive timeout, not the read timeout, and `ssl_last_error()` is not set for it.
 
 ### Client address behind a reverse proxy
 
@@ -1028,7 +1033,7 @@ Please see [Server example](https://github.com/yhirose/cpp-httplib/blob/master/e
 
 When a new task arrives and the queued tasks outnumber the idle threads, a temporary thread is spawned (up to the maximum). A dynamic thread exits automatically once it has waited for the idle timeout without receiving a task. The idle timeout defaults to 3 seconds, configurable via `CPPHTTPLIB_THREAD_POOL_IDLE_TIMEOUT`.
 
-A connection holds its thread while it is served: between requests up to the keep-alive timeout (unless [keep-alive parking](#keep-alive-parking) is on), through a request body sent slowly but within the read timeout, and for the whole life of a WebSocket. Enough of them leave no thread for anyone else, so in front of untrusted clients, put a reverse proxy that limits connections per client, and reject unwanted WebSocket upgrades in the pre-request handler.
+A connection holds its thread while it is served: between requests up to the keep-alive timeout (with [keep-alive parking](#keep-alive-parking), only while there is a thread for every connection), through a request body sent slowly but within the read timeout, and for the whole life of a WebSocket. Enough of them leave no thread for anyone else, so in front of untrusted clients, put a reverse proxy that limits connections per client, and reject unwanted WebSocket upgrades in the pre-request handler.
 
 If you want to set the thread counts at runtime:
 
@@ -1065,7 +1070,7 @@ You can supply your own thread pool implementation according to your need.
 ```cpp
 class YourThreadPoolTaskQueue : public TaskQueue {
 public:
-  YourThreadPoolTaskQueue(size_t n) {
+  YourThreadPoolTaskQueue(size_t n) : n_(n) {
     pool_.start_with_thread_count(n);
   }
 
@@ -1080,6 +1085,7 @@ public:
   }
 
 private:
+  size_t n_;
   YourThreadPool pool_;
 };
 
@@ -1088,13 +1094,13 @@ svr.new_task_queue = [] {
 };
 ```
 
-Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](#keep-alive-parking) needs more than that: it enqueues a connection again each time its next request arrives. It therefore stays off with your queue, even after `set_keep_alive_parking(true)`, until the queue declares that this is fine:
+Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](#keep-alive-parking) needs more than that: it enqueues a connection again whenever a request arrives for it in the event loop, and it has to know when the connections outnumber the threads. It therefore stays off with your queue, even after `set_keep_alive_parking(true)`, until the queue tells how many tasks of this server it can run at once:
 
 ```cpp
-  virtual bool supports_keep_alive_parking() const override { return true; }
+  virtual size_t max_threads() const override { return n_; }
 ```
 
-Declare it if the queue only runs the tasks it is given, as a thread pool does. Do not if it takes a task for a whole connection, for example to limit or count connections, or to start a thread for each.
+Add it if the queue only runs the tasks it is given, as a thread pool does. Do not if it takes a task for a whole connection, for example to limit or count connections, or to start a thread for each, or if it runs the task inside `enqueue()`.
 
 ## Client
 

@@ -62,12 +62,12 @@ By default, a Keep-Alive connection holds a worker thread for its entire lifetim
 svr.set_keep_alive_parking(true); // call it before listen()
 ```
 
-With keep-alive parking, a connection waiting for its next request is handed to an event loop instead of keeping its worker thread, and goes back to a worker when the request arrives. An idle connection then costs a socket and some memory (a few kilobytes, more with TLS) instead of a thread, and connections that outnumber the threads take turns instead of waiting for one to close. `SSLServer` supports it too. Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every server. If you use your own task queue, it also has to declare support for parking (see [S21. Configure the thread pool](../s21-thread-pool)).
+Keep-alive parking changes that once the connections outnumber the threads. A connection waiting for its next request is then handed to an event loop instead of keeping its worker thread, and goes back to a worker when the request arrives. An idle connection costs a socket and some memory (well under a kilobyte, about 30 KB with TLS) instead of a thread, and the connections take turns instead of waiting for one to close. As long as there is a thread for every connection, each keeps its own as before. `SSLServer` supports it too. Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every server. If you use your own task queue, it also has to tell how many threads it has (see [S21. Configure the thread pool](../s21-thread-pool)).
 
-What changes with it:
+What changes once the connections outnumber the threads:
 
-- Consecutive requests on one connection may run on different threads, so don't keep per-connection state in `thread_local` variables.
-- Handing the connection over to a worker adds roughly 10-20 µs to each request. It only shows with very light handlers and a client as near as loopback.
+- Consecutive requests on one connection may run on different threads, so don't keep per-connection state in `thread_local` variables. This can happen, though rarely, even while there is a thread for every connection.
+- Handing the connection over to a worker adds roughly 10-20 µs to a request that takes the way through the event loop. It only shows with very light handlers and a client as near as loopback.
 - A handler, a content provider and a WebSocket still hold their thread while they run.
 
 The full list is in the [README](https://github.com/yhirose/cpp-httplib/blob/master/README.md#keep-alive-parking).

@@ -42,11 +42,12 @@ You can plug in a fully custom thread pool by subclassing `TaskQueue` and return
 ```cpp
 class MyTaskQueue : public httplib::TaskQueue {
 public:
-  MyTaskQueue(size_t n) { pool_.start_with_thread_count(n); }
+  MyTaskQueue(size_t n) : n_(n) { pool_.start_with_thread_count(n); }
   bool enqueue(std::function<void()> fn) override { return pool_.post(std::move(fn)); }
   void shutdown() override { pool_.shutdown(); }
 
 private:
+  size_t n_;
   MyThreadPool pool_;
 };
 
@@ -55,13 +56,13 @@ svr.new_task_queue = [] { return new MyTaskQueue(12); };
 
 Handy when you already have a thread pool in your project and want to keep thread management unified.
 
-Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](../s20-keep-alive) enqueues a connection again each time its next request arrives, so it stays off with your own queue until the queue declares that this is fine. Add this to `MyTaskQueue`:
+Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](../s20-keep-alive) enqueues a connection again whenever a request arrives for it in the event loop, and it has to know when the connections outnumber the threads. So it stays off with your own queue until the queue tells how many tasks of this server it can run at once. Add this to `MyTaskQueue`:
 
 ```cpp
-bool supports_keep_alive_parking() const override { return true; }
+size_t max_threads() const override { return n_; }
 ```
 
-Declare it if the queue only runs the tasks it is given, as a thread pool does. Don't if it takes a task for a whole connection, for example to limit or count connections.
+Add it if the queue only runs the tasks it is given, as a thread pool does. Don't if it takes a task for a whole connection, for example to limit or count connections, or if it runs the task inside `enqueue()`.
 
 ## Compile-time tuning
 
