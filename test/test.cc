@@ -12993,7 +12993,7 @@ TEST(ReasonPhraseTest, DroppedWhenServerReplacesStatus) {
     auto res = cli.Post("/too-large", "0123456789", "text/plain");
     ASSERT_TRUE(res);
     EXPECT_EQ(StatusCode::PayloadTooLarge_413, res->status);
-    EXPECT_EQ("Payload Too Large", res->reason);
+    EXPECT_EQ("Content Too Large", res->reason);
   }
 }
 
@@ -17248,7 +17248,7 @@ TEST_F(PayloadMaxLengthTest, RawSocketChunkedTest) {
     } else {
       // Check for error status codes
       EXPECT_TRUE(response.find("413") != std::string::npos ||
-                  response.find("Payload Too Large") != std::string::npos ||
+                  response.find("Content Too Large") != std::string::npos ||
                   response.find("400") != std::string::npos);
     }
   }
