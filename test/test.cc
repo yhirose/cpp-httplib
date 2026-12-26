@@ -30517,6 +30517,27 @@ TEST_F(SSEIntegrationTest, LastEventIdWhileRunning) {
   EXPECT_EQ(sse.last_event_id(), "end");
 }
 
+TEST_F(SSEIntegrationTest, StopFromAsyncMessageHandler) {
+  Client client("localhost", get_port());
+  sse::SSEClient sse(client, "/events");
+  std::promise<void> stopped;
+  auto done = stopped.get_future();
+  sse.on_message([&](const sse::SSEMessage &) {
+#ifdef CPPHTTPLIB_NO_EXCEPTIONS
+    sse.stop();
+#else
+    EXPECT_NO_THROW(sse.stop());
+#endif
+    stopped.set_value();
+  });
+
+  send_event("data: done\n\n");
+  sse.start_async();
+  EXPECT_EQ(std::future_status::ready, done.wait_for(std::chrono::seconds(5)));
+  sse.stop();
+  EXPECT_FALSE(sse.is_connected());
+}
+
 // Test: Manual stop
 TEST_F(SSEIntegrationTest, ManualStop) {
   // Endpoint that sends one event and stays open briefly. The server outlives

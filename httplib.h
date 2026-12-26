@@ -5617,14 +5617,24 @@ inline void SSEClient::start() {
 }
 
 inline void SSEClient::start_async() {
+  std::lock_guard<std::mutex> lock(headers_mutex_);
   running_.store(true);
   async_thread_ = std::thread([this]() { run_event_loop(); });
 }
 
 inline void SSEClient::stop() {
-  running_.store(false);
+  std::thread worker;
+  {
+    std::lock_guard<std::mutex> lock(headers_mutex_);
+    running_.store(false);
+    // A callback runs on the worker itself. Leave it for the owner to join.
+    if (async_thread_.get_id() != std::this_thread::get_id()) {
+      worker = std::move(async_thread_);
+    }
+  }
   client_.stop(); // Cancel any pending operations
-  if (async_thread_.joinable()) { async_thread_.join(); }
+  // The worker may still need the lock to read the headers or call stop().
+  if (worker.joinable()) { worker.join(); }
 }
 
 inline void SSEClient::run_event_loop() {
