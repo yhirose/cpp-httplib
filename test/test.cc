@@ -30601,6 +30601,22 @@ TEST_F(SSEIntegrationTest, StopFromAsyncMessageHandler) {
   EXPECT_FALSE(sse.is_connected());
 }
 
+TEST_F(SSEIntegrationTest, StopFromHandlerSkipsRestOfChunk) {
+  Client client("localhost", get_port());
+  sse::SSEClient sse(client, "/events");
+  std::vector<std::string> ids;
+  sse.on_message([&](const sse::SSEMessage &msg) {
+    ids.push_back(msg.id);
+    sse.stop();
+  });
+
+  send_event("id: 1\ndata: first\n\nid: 2\ndata: second\n\n");
+  sse.start();
+
+  EXPECT_EQ(ids, (std::vector<std::string>{"1"}));
+  EXPECT_EQ("1", sse.last_event_id());
+}
+
 // Test: Manual stop
 TEST_F(SSEIntegrationTest, ManualStop) {
   // Endpoint that sends one event and stays open briefly. The server outlives
