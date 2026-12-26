@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as it should
+body:
+  - type: textarea
+    id: program
+    attributes:
+      label: Smallest program that shows the problem
+      description: Include the request or response that triggers it, if it matters.
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Please try the latest master too, as the problem may already be fixed.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      value: |
+        - OS:
+        - Compiler:
+        - TLS library and version (or none):
+        - CPPHTTPLIB_* macros:
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: How you found it, and a fix if you have one in mind
+      description: For example while using the library, or by reviewing, fuzzing or AI analysis.
