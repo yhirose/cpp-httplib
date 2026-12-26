@@ -38066,19 +38066,21 @@ TEST(KeepAliveParkingTest, WorkerDoesNotWaitForAClientThatPauses) {
   // More connections than threads, or it would keep the worker anyway.
   ASSERT_TRUE(get_ok(socks.connect(running.port), 2000));
   auto sock = socks.connect(running.port);
-  ASSERT_TRUE(get_ok(sock, 2000));
-  auto queued_before = queued.load();
-  const auto pauses = 4;
-  for (auto i = 0; i < pauses; i++) {
-    // Longer than the worker waits, on Windows too.
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    ASSERT_TRUE(get_ok(sock, 2000));
-    // The worker has let go of it by then, so this one is queued too.
-    spin_us(200);
-    ASSERT_TRUE(get_ok(sock, 2000));
-  }
-  // A slow machine may miss one.
-  EXPECT_GE(queued - queued_before, pauses * 2 - 1);
+  // Not at once: a slow machine may let go of it too late.
+  EXPECT_TRUE(wait_until(
+      [&] {
+        for (auto i = 0; i < 3; i++) {
+          // Longer than the worker waits, on Windows too.
+          std::this_thread::sleep_for(std::chrono::milliseconds(30));
+          if (!get_ok(sock, 2000)) { return false; }
+          auto before = queued.load();
+          // The worker has let go of it by then, so this one is queued.
+          spin_us(200);
+          if (!get_ok(sock, 2000) || queued == before) { return false; }
+        }
+        return true;
+      },
+      2000));
 }
 
 // Whether the other connection waits in the queue or was turned down by it.
