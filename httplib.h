@@ -3338,12 +3338,14 @@ private:
   virtual bool is_ssl() const;
 
   void transfer_socket_ownership_to_handle(StreamHandle &handle);
+
   friend class sse::SSEClient;
   StreamHandle open_stream_(const std::string &method, const std::string &path,
                             const Headers &headers,
                             const std::function<bool()> &interrupted,
                             const std::string &body = {},
                             const std::string &content_type = {});
+  StreamHandle open_stream_(Request &req);
   StreamHandle open_stream_(Request &req,
                             const std::function<bool()> &interrupted);
   void add_credential_headers(Request &req);
@@ -17835,6 +17837,11 @@ inline ClientImpl::StreamHandle ClientImpl::open_stream_(
   // Like a buffered request, a stream that fails to open is reported once
   if (handle.error != Error::Success) { output_error_log(handle.error, &req); }
   return handle;
+}
+
+// Keep the original entry point exported by the split library.
+inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req) {
+  return open_stream_(req, nullptr);
 }
 
 inline ClientImpl::StreamHandle
