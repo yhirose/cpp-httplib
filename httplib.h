@@ -17896,8 +17896,11 @@ ClientImpl::open_stream_(Request &req,
 
   auto &strm = *handle.stream_;
 
-  // Only for the head, as the handle may outlive this client
-  strm.set_read_interrupt(stop_interrupt());
+  // A subsequent request can clear stop_requested_ while we wait for the
+  // head. Keep checking the caller too, only until the handle leaves here.
+  strm.set_read_interrupt([this, &interrupted] {
+    return stop_requested_.load() || (interrupted && interrupted());
+  });
   auto release_interrupt =
       detail::scope_exit([&] { strm.set_read_interrupt(nullptr); });
 
