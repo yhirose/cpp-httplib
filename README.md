@@ -446,7 +446,7 @@ The following are built-in mappings:
 | mp4        | video/mp4                   | xml        | application/xml             |
 | mpeg       | video/mpeg                  | gz         | application/gzip            |
 | webm       | video/webm                  | zip        | application/zip             |
-| mp3        | audio/mp3                   | wasm       | application/wasm            |
+| mp3        | audio/mpeg                  | wasm       | application/wasm            |
 
 > [!WARNING]
 > These static file server methods are not thread-safe.
@@ -1018,10 +1018,10 @@ The read timeout bounds the request line and headers as a whole, and each read o
 svr.set_payload_max_length(1024 * 1024 * 512); // 512MB
 ```
 
-The default is `CPPHTTPLIB_PAYLOAD_MAX_LENGTH` (100MB), and `0` means no limit. A request with a larger body gets `413 Payload Too Large`.
+The default is `CPPHTTPLIB_PAYLOAD_MAX_LENGTH` (100MB), and `0` means no limit. A request with a larger body gets `413 Content Too Large`.
 
 > [!NOTE]
-> When the request body content type is `application/x-www-form-urlencoded`, the body must not exceed `CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH` (8192 bytes by default, `0` for no limit). A larger one gets `413 Payload Too Large`.
+> When the request body content type is `application/x-www-form-urlencoded`, the body must not exceed `CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH` (8192 bytes by default, `0` for no limit). A larger one gets `413 Content Too Large`.
 
 ### Server-Sent Events
 

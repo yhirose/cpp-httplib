@@ -8869,7 +8869,7 @@ find_content_type(const std::string &path,
       {"mpeg", "video/mpeg"},
       {"webm", "video/webm"},
 
-      {"mp3", "audio/mp3"},
+      {"mp3", "audio/mpeg"},
       {"mpga", "audio/mpeg"},
       {"weba", "audio/webm"},
       {"wav", "audio/wave"},
@@ -12805,7 +12805,7 @@ inline std::string get_bearer_token_auth(const Request &req) {
 inline const char *status_message(int status) {
   switch (status) {
   case StatusCode::Continue_100: return "Continue";
-  case StatusCode::SwitchingProtocol_101: return "Switching Protocol";
+  case StatusCode::SwitchingProtocol_101: return "Switching Protocols";
   case StatusCode::Processing_102: return "Processing";
   case StatusCode::EarlyHints_103: return "Early Hints";
   case StatusCode::OK_200: return "OK";
@@ -12842,7 +12842,7 @@ inline const char *status_message(int status) {
   case StatusCode::Gone_410: return "Gone";
   case StatusCode::LengthRequired_411: return "Length Required";
   case StatusCode::PreconditionFailed_412: return "Precondition Failed";
-  case StatusCode::PayloadTooLarge_413: return "Payload Too Large";
+  case StatusCode::PayloadTooLarge_413: return "Content Too Large";
   case StatusCode::UriTooLong_414: return "URI Too Long";
   case StatusCode::UnsupportedMediaType_415: return "Unsupported Media Type";
   case StatusCode::RangeNotSatisfiable_416: return "Range Not Satisfiable";
