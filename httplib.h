@@ -3291,6 +3291,8 @@ protected:
   ErrorLogger error_logger_;
 
 private:
+  friend class sse::SSEClient;
+
   bool send_(Request &req, Response &res, Error &error);
   Result send_(Request &&req);
 
@@ -3338,14 +3340,11 @@ private:
   virtual bool is_ssl() const;
 
   void transfer_socket_ownership_to_handle(StreamHandle &handle);
-
-  friend class sse::SSEClient;
   StreamHandle open_stream_(const std::string &method, const std::string &path,
                             const Headers &headers,
                             const std::function<bool()> &interrupted,
                             const std::string &body = {},
                             const std::string &content_type = {});
-  StreamHandle open_stream_(Request &req);
   StreamHandle open_stream_(Request &req,
                             const std::function<bool()> &interrupted);
   void add_credential_headers(Request &req);
@@ -17839,11 +17838,6 @@ inline ClientImpl::StreamHandle ClientImpl::open_stream_(
   return handle;
 }
 
-// Keep the original entry point exported by the split library.
-inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req) {
-  return open_stream_(req, nullptr);
-}
-
 inline ClientImpl::StreamHandle
 ClientImpl::open_stream_(Request &req,
                          const std::function<bool()> &interrupted) {
@@ -17857,8 +17851,7 @@ ClientImpl::open_stream_(Request &req,
     // A request in flight uses socket_ without holding socket_mutex_
     std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
     if (send_depth_ == 0) { stop_requested_ = false; }
-    // A stop() before the reset above would be lost. Check the event loop
-    // after the reset, so that a later stop() reaches prepare_socket().
+    // After the reset, which clears a stop() made before this call
     if (interrupted && interrupted()) {
       handle.error = Error::Canceled;
       handle.response.reset();
@@ -17896,8 +17889,8 @@ ClientImpl::open_stream_(Request &req,
 
   auto &strm = *handle.stream_;
 
-  // A subsequent request can clear stop_requested_ while we wait for the
-  // head. Keep checking the caller too, only until the handle leaves here.
+  // Only for the head, as the handle may outlive this client. Another request
+  // can clear stop_requested_, so ask the caller too.
   strm.set_read_interrupt([this, &interrupted] {
     return stop_requested_.load() || (interrupted && interrupted());
   });
