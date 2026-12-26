@@ -4078,6 +4078,24 @@ TEST(ClientStopTest, StopEndsTheWaitForTheHeadOfAStream) {
       Error::Read);
 }
 
+TEST(ClientStopTest, StopEndsAnSSEClientWithoutAnError) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  sse::SSEClient sse(cli, "/");
+  auto error = Error::Success;
+  sse.on_error([&](Error err) { error = err; });
+  expect_stop_ends(
+      sse, listener,
+      [&] {
+        sse.start();
+        return error;
+      },
+      Error::Success);
+}
+
 #ifdef CPPHTTPLIB_SSL_ENABLED
 // A server that never answers the ClientHello
 TEST(ClientStopTest, StopEndsATlsHandshake) {

@@ -5674,7 +5674,7 @@ inline void SSEClient::run_event_loop() {
     // Connection error handling
     if (!result) {
       connected_.store(false);
-      if (on_error_) { on_error_(result.error()); }
+      if (running_.load() && on_error_) { on_error_(result.error()); }
 
       if (!should_reconnect(reconnect_count)) { break; }
       wait_for_reconnect();
