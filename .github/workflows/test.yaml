@@ -109,9 +109,9 @@ jobs:
         run: cd test && make test_split && make test_openssl_parallel
         env:
           LSAN_OPTIONS: suppressions=lsan_suppressions.txt
-      - name: build and run tests with keep-alive parking on (OpenSSL)
+      - name: build and run tests with keep-alive parking off (OpenSSL)
         if: matrix.tls_backend == 'openssl'
-        run: cd test && make test_parking_parallel
+        run: cd test && make test_no_parking_parallel
         env:
           LSAN_OPTIONS: suppressions=lsan_suppressions.txt
       - name: build and run tests (Mbed TLS)
@@ -440,9 +440,9 @@ jobs:
         run: cd test && make test_split && make test_openssl_parallel
         env:
           LSAN_OPTIONS: suppressions=lsan_suppressions.txt
-      - name: build and run tests with keep-alive parking on (OpenSSL)
+      - name: build and run tests with keep-alive parking off (OpenSSL)
         if: matrix.tls_backend == 'openssl'
-        run: cd test && make test_parking_parallel
+        run: cd test && make test_no_parking_parallel
         env:
           LSAN_OPTIONS: suppressions=lsan_suppressions.txt
       - name: build and run tests (Mbed TLS)

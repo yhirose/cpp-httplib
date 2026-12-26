@@ -36,7 +36,7 @@
 
 // Whether a Server starts with set_keep_alive_parking(true).
 #ifndef CPPHTTPLIB_KEEPALIVE_PARKING
-#define CPPHTTPLIB_KEEPALIVE_PARKING false
+#define CPPHTTPLIB_KEEPALIVE_PARKING true
 #endif
 
 #ifndef CPPHTTPLIB_KEEPALIVE_TIMEOUT_CHECK_INTERVAL_USECOND
@@ -2484,8 +2484,8 @@ public:
   Server &set_idle_interval(const std::chrono::duration<Rep, Period> &duration);
 
   // Once the connections outnumber the threads, keeps idle ones in an event
-  // loop instead of a worker thread each. Call it before listen(). See README
-  // for what changes.
+  // loop instead of a worker thread each. On by default. Call it before
+  // listen(). See README for what changes.
   Server &set_keep_alive_parking(bool on);
 
   Server &set_payload_max_length(size_t length);
@@ -2568,6 +2568,7 @@ protected:
   struct KeepAliveConnection;
   struct ParkingState;
   std::unique_ptr<ParkingState> parking_;
+  ParkingState *parking() const;
   bool keep_alive_parking_ = false;
   bool idle_interval_set_ = false;
 
@@ -15027,9 +15028,21 @@ struct Server::ParkingState {
   std::unique_ptr<detail::Poller> poller;
 
   bool open_poller() {
-    if (!poller) { poller = detail::make_poller(); }
+    if (!poller) {
+      poller = detail::make_poller();
+      poller_pid = current_pid();
+    }
     return poller != nullptr;
   }
+
+  static long current_pid() {
+#ifdef _WIN32
+    return 0; // no fork()
+#else
+    return static_cast<long>(getpid());
+#endif
+  }
+  std::atomic<long> poller_pid{0}; // 0 until open_poller()
 
   // The listening socket while parking_loop() watches it. Whichever of stop()
   // and parking_loop() takes it out of here decides who closes it, so that it
@@ -15598,9 +15611,10 @@ inline void Server::stop() noexcept {
   // bind_to_port() without listen_after_bind() still owns the descriptor. The
   // exchange is what makes this safe to call concurrently with the accept loop.
   socket_t sock = svr_sock_.exchange(INVALID_SOCKET);
-  if (sock != INVALID_SOCKET && !(parking_ && parking_->release_listen(sock))) {
+  if (sock != INVALID_SOCKET) {
     detail::shutdown_socket(sock);
-    detail::close_socket(sock);
+    auto st = parking();
+    if (!(st && st->release_listen(sock))) { detail::close_socket(sock); }
   }
   is_decommissioned = false;
 }
@@ -16238,9 +16252,10 @@ inline bool Server::listen_internal() {
   {
     std::unique_ptr<TaskQueue> task_queue(new_task_queue());
 
-    auto parking = keep_alive_parking_ && task_queue->max_threads() > 0 &&
-                   parking_->open_poller();
-    ret = parking ? parking_loop(*task_queue) : accept_loop(*task_queue);
+    auto st = keep_alive_parking_ ? parking() : nullptr;
+    ret = st && task_queue->max_threads() > 0 && st->open_poller()
+              ? parking_loop(*task_queue)
+              : accept_loop(*task_queue);
 
     task_queue->shutdown();
   }
@@ -17112,7 +17127,8 @@ inline Server::KeepAliveConnection::KeepAliveConnection(socket_t s,
 
 inline Server::KeepAliveConnection::~KeepAliveConnection() {
   if (sock != INVALID_SOCKET) {
-    detail::drain_and_close_socket(sock, 0);
+    // No shutdown(): in a fork()ed process, the parent still serves it.
+    detail::close_socket(sock);
     forget_socket();
   }
 }
@@ -17162,11 +17178,20 @@ inline void Server::close_unopened(socket_t sock) const {
   }
 }
 
+// Null without parking, and in a process fork()ed after the first listen():
+// what it inherits belongs to the event loop of its parent.
+inline Server::ParkingState *Server::parking() const {
+  auto ours = parking_ && (parking_->poller_pid == 0 ||
+                           parking_->poller_pid == ParkingState::current_pid());
+  return ours ? parking_.get() : nullptr;
+}
+
 // While parking_loop() runs, it may get the connection back instead of having
 // it closed.
 inline bool Server::process_and_close_socket(socket_t sock) {
   auto conn = new_keep_alive_connection(sock);
-  conn->wait_in_place = !(parking_ && parking_->running);
+  auto st = parking();
+  conn->wait_in_place = !(st && st->running);
   return serve_turn(std::move(conn), false);
 }
 
@@ -17280,7 +17305,7 @@ inline bool Server::parking_loop(TaskQueue &task_queue) {
               break;
             }
             if (detail::is_accept_transient_error()) { continue; }
-            fatal = true;
+            fatal = svr_sock_ == listen_sock; // or stop() has shut it down
             break;
           }
           // Some platforms make it non-blocking like the listening socket.
@@ -17318,18 +17343,15 @@ inline bool Server::parking_loop(TaskQueue &task_queue) {
     }
   }
 
+  // Before the connections, which may be many: stop() has returned already.
+  poller.disarm(listen_sock);
+  // See ParkingState::listen_sock.
+  auto handed_over = st.listen_sock.exchange(INVALID_SOCKET) == INVALID_SOCKET;
+  if (handed_over) { detail::close_socket(listen_sock); }
+
   // A worker still serving a request closes its connection itself.
   st.close_all();
-  poller.disarm(listen_sock);
-
-  // See ParkingState::listen_sock.
-  if (st.listen_sock.exchange(INVALID_SOCKET) == INVALID_SOCKET) {
-    // stop() handed it over.
-    detail::shutdown_socket(listen_sock);
-    detail::close_socket(listen_sock);
-    return true;
-  }
-  return !(fatal && abandon_listen_socket());
+  return handed_over || !(fatal && abandon_listen_socket());
 }
 
 inline std::shared_ptr<Server::KeepAliveConnection>

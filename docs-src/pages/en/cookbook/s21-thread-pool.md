@@ -33,7 +33,7 @@ svr.new_task_queue = [] {
 };
 ```
 
-`max_threads=0` disables dynamic scaling — you get a fixed `base_threads`. Requests that don't fit in `max_queued_requests` are rejected.
+`max_threads=0` disables dynamic scaling — you get a fixed `base_threads`. New connections that don't fit in `max_queued_requests` are closed.
 
 ## Use your own thread pool
 

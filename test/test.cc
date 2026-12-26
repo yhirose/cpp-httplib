@@ -37741,6 +37741,10 @@ TEST(KeepAliveParkingTest, RequestBeforeStopIsServed) {
     ASSERT_TRUE(wait_until([&] { return accept.entered() == 1; }, 2000));
 
     svr.stop();
+#ifdef __linux__
+    // Elsewhere the port stays open until the accepting thread closes it.
+    EXPECT_EQ(INVALID_SOCKET, socks.connect(running.port));
+#endif
     handler.open();
     EXPECT_TRUE(receives_ok(held, 2000));
     half_close(held); // the worker need not wait for it to close
@@ -37767,6 +37771,22 @@ TEST(KeepAliveParkingTest, IdleConnectionsDoNotHoldTheWorkers) {
   EXPECT_TRUE(get_ok(socks.connect(running.port), 1000));
   EXPECT_TRUE(get_ok(served, 1000));
 }
+
+#if CPPHTTPLIB_KEEPALIVE_PARKING
+TEST(KeepAliveParkingTest, OnByDefault) {
+  using namespace parking_test;
+  Server svr;
+  svr.new_task_queue = threads(1);
+  svr.Get("/", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+  RunningServer running(svr);
+  Sockets socks;
+
+  ASSERT_TRUE(get_ok(socks.connect(running.port), 2000));
+  EXPECT_TRUE(get_ok(socks.connect(running.port), 1000));
+}
+#endif
 
 // Parking is only for when the connections outnumber the threads.
 TEST(KeepAliveParkingTest, ConnectionKeepsItsThreadWhileThereIsOneForEach) {
@@ -38215,6 +38235,71 @@ TEST(KeepAliveParkingTest, ServesInForkedProcesses) {
   for (auto sock : socks.socks) {
     ASSERT_TRUE(receives_ok(sock, 2000));
   }
+}
+
+TEST(KeepAliveParkingTest, ServesInProcessesForkedAfterListening) {
+  using namespace parking_test;
+  Server svr;
+  serve_ok(svr, threads(2));
+  { RunningServer running(svr); }
+
+  std::vector<pid_t> children;
+  int port_pipe[2];
+  ASSERT_EQ(0, ::pipe(port_pipe));
+  auto se = detail::scope_exit([&] {
+    for (auto pid : children) {
+      ::kill(pid, SIGKILL);
+      ::waitpid(pid, nullptr, 0);
+    }
+    ::close(port_pipe[0]);
+    ::close(port_pipe[1]);
+  });
+  std::vector<int> ports(2);
+  for (auto &port : ports) {
+    auto pid = ::fork();
+    if (pid == 0) {
+      port = svr.bind_to_any_port("127.0.0.1");
+      if (::write(port_pipe[1], &port, sizeof(port)) == sizeof(port)) {
+        svr.listen_after_bind();
+      }
+      ::_exit(0);
+    }
+    ASSERT_GT(pid, 0);
+    children.push_back(pid);
+    ASSERT_EQ(static_cast<ssize_t>(sizeof(port)),
+              ::read(port_pipe[0], &port, sizeof(port)));
+  }
+
+  Sockets socks;
+  for (int i = 0; i < 4; i++) {
+    for (auto port : ports) {
+      auto sock = socks.connect(port);
+      ASSERT_TRUE(get_ok(sock, 2000));
+      half_close(sock);
+    }
+  }
+}
+
+TEST(KeepAliveParkingTest, ForkedProcessLeavesParkedConnectionsOpen) {
+  using namespace parking_test;
+  auto svr = detail::make_unique<Server>();
+  serve_ok(*svr, threads(1));
+  RunningServer running(*svr);
+  Sockets socks;
+  auto a = socks.connect(running.port);
+  auto b = socks.connect(running.port);
+  ASSERT_TRUE(get_ok(a, 2000));
+  ASSERT_TRUE(get_ok(b, 2000)); // on the only thread, so `a` is parked
+
+  auto pid = ::fork();
+  if (pid == 0) {
+    svr.reset();
+    ::_exit(0);
+  }
+  ASSERT_GT(pid, 0);
+  ASSERT_EQ(pid, ::waitpid(pid, nullptr, 0));
+  EXPECT_TRUE(get_ok(a, 2000));
+  EXPECT_TRUE(get_ok(b, 2000));
 }
 #endif
 
