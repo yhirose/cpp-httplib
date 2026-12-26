@@ -22940,17 +22940,17 @@ TEST(MultipartFormDataTest, FormWithoutParts) {
   EXPECT_EQ(5, handled);
 
   // The close delimiter may straddle a read boundary
-  const std::string head =
-      "POST /post HTTP/1.1\r\n"
-      "Host: localhost\r\n"
-      "Content-Type: multipart/form-data; boundary=zzzz\r\n"
-      "Connection: close\r\n"
-      "Content-Length: 10\r\n\r\n";
-  std::string response;
-  ASSERT_TRUE(
-      send_request_in_parts(3, {head + "--zzzz-", "-\r\n"}, &response, port));
-  ASSERT_GE(response.size(), 12u) << "no response";
-  EXPECT_EQ("200", response.substr(9, 3));
+  res = cli.Post(
+      "/post",
+      [](size_t, DataSink &sink) {
+        sink.write("--zzzz-", 7);
+        sink.write("-\r\n", 3);
+        sink.done();
+        return true;
+      },
+      "multipart/form-data; boundary=zzzz");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
   EXPECT_EQ(6, handled);
 }
 

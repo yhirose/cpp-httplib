@@ -10782,8 +10782,7 @@ public:
 
   void set_boundary(std::string &&boundary) {
     boundary_ = std::move(boundary);
-    dash_boundary_crlf_ = dash_ + boundary_ + crlf_;
-    dash_boundary_dash_ = dash_ + boundary_ + dash_;
+    dash_boundary_ = dash_ + boundary_;
     crlf_dash_boundary_ = crlf_ + dash_ + boundary_;
   }
 
@@ -10802,28 +10801,17 @@ public:
     while (buf_size() > 0) {
       switch (state_) {
       case 0: { // Initial boundary
-        auto pos = buf_find(dash_boundary_crlf_);
-        // A form without any part is only a close delimiter, which is what
-        // browsers and this library's client send for an empty form.
-        if (pos > 0) {
-          auto close_pos = buf_find(dash_boundary_dash_);
-          if (close_pos < pos) {
-            buf_erase(close_pos + dash_boundary_dash_.size());
-            is_valid_ = true;
-            state_ = 5;
-            break;
-          }
-        }
+        auto pos = buf_find(dash_boundary_);
         if (pos == buf_size()) {
           // Not found yet: keep only a possible partial boundary at the tail so
           // that a body which never contains the boundary cannot grow the
           // buffer (and get rescanned from the start) without bound.
-          auto keep = dash_boundary_crlf_.size() - 1;
+          auto keep = dash_boundary_.size() - 1;
           if (buf_size() > keep) { buf_erase(buf_size() - keep); }
           return true;
         }
-        buf_erase(pos + dash_boundary_crlf_.size());
-        state_ = 1;
+        buf_erase(pos + dash_boundary_.size());
+        state_ = 4;
         break;
       }
       case 1: { // New entry
@@ -11034,8 +11022,7 @@ private:
   const std::string dash_ = "--";
   const std::string crlf_ = "\r\n";
   std::string boundary_;
-  std::string dash_boundary_crlf_;
-  std::string dash_boundary_dash_;
+  std::string dash_boundary_;
   std::string crlf_dash_boundary_;
 
   size_t state_ = 0;
