@@ -4831,7 +4831,8 @@ public:
   // Non-blocking start - runs in background thread
   void start_async();
 
-  // Stop the client (thread-safe)
+  // Stop the client (thread-safe). After a stop() from a callback, call it
+  // again from another thread before the next start_async().
   void stop();
 
 private:
@@ -4865,6 +4866,7 @@ private:
 
   // Async support
   std::thread async_thread_;
+  std::mutex async_thread_mutex_;
 };
 
 } // namespace sse
@@ -5617,7 +5619,7 @@ inline void SSEClient::start() {
 }
 
 inline void SSEClient::start_async() {
-  std::lock_guard<std::mutex> lock(headers_mutex_);
+  std::lock_guard<std::mutex> lock(async_thread_mutex_);
   running_.store(true);
   async_thread_ = std::thread([this]() { run_event_loop(); });
 }
@@ -5625,7 +5627,7 @@ inline void SSEClient::start_async() {
 inline void SSEClient::stop() {
   std::thread worker;
   {
-    std::lock_guard<std::mutex> lock(headers_mutex_);
+    std::lock_guard<std::mutex> lock(async_thread_mutex_);
     running_.store(false);
     // A callback runs on the worker itself. Leave it for the owner to join.
     if (async_thread_.get_id() != std::this_thread::get_id()) {
@@ -5633,7 +5635,7 @@ inline void SSEClient::stop() {
     }
   }
   client_.stop(); // Cancel any pending operations
-  // The worker may still need the lock to read the headers or call stop().
+  // Without the lock, since a callback may be calling stop() too.
   if (worker.joinable()) { worker.join(); }
 }
 
