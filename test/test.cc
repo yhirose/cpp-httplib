@@ -30601,6 +30601,68 @@ TEST_F(SSEIntegrationTest, StopFromAsyncMessageHandler) {
   EXPECT_FALSE(sse.is_connected());
 }
 
+TEST_F(SSEIntegrationTest, StopWhileWaitingForResponseHeaders) {
+  auto request_received = std::make_shared<std::promise<void>>();
+  auto request = request_received->get_future();
+  std::promise<void> release_response;
+  auto release = release_response.get_future().share();
+
+  server_->Get("/slow-headers", [request_received, release](const Request &,
+                                                            Response &res) {
+    request_received->set_value();
+    // Do not send any response bytes until stop() has returned.
+    release.wait_for(std::chrono::seconds(15));
+    res.set_content("data: hello\n\n", "text/event-stream");
+  });
+
+  Client client("localhost", get_port());
+  client.set_read_timeout(30, 0);
+  sse::SSEClient sse(client, "/slow-headers");
+  std::atomic<int> error_count{0};
+  std::atomic<int> open_count{0};
+  sse.on_error([&](Error) { error_count.fetch_add(1); });
+  sse.on_open([&] { open_count.fetch_add(1); });
+
+  sse.start_async();
+  EXPECT_EQ(std::future_status::ready, request.wait_for(std::chrono::seconds(5)));
+  sse.stop();
+  release_response.set_value();
+
+  EXPECT_EQ(0, error_count.load());
+  EXPECT_EQ(0, open_count.load());
+  EXPECT_FALSE(sse.is_connected());
+}
+
+TEST_F(SSEIntegrationTest, ResponseHeaderTimeoutReportsError) {
+  auto request_received = std::make_shared<std::promise<void>>();
+  auto request = request_received->get_future();
+  std::promise<void> release_response;
+  auto release = release_response.get_future().share();
+
+  server_->Get("/slow-headers", [request_received, release](const Request &,
+                                                            Response &res) {
+    request_received->set_value();
+    release.wait_for(std::chrono::seconds(15));
+    res.set_content("data: hello\n\n", "text/event-stream");
+  });
+
+  Client client("localhost", get_port());
+  client.set_read_timeout(1, 0);
+  sse::SSEClient sse(client, "/slow-headers");
+  std::vector<Error> errors;
+  sse.on_error([&](Error err) {
+    errors.push_back(err);
+    sse.stop();
+  });
+
+  sse.start();
+  release_response.set_value();
+
+  EXPECT_EQ(std::future_status::ready, request.wait_for(std::chrono::seconds(5)));
+  EXPECT_EQ((std::vector<Error>{Error::Timeout}), errors);
+  EXPECT_FALSE(sse.is_connected());
+}
+
 // Test: Manual stop
 TEST_F(SSEIntegrationTest, ManualStop) {
   // Endpoint that sends one event and stays open briefly. The server outlives
