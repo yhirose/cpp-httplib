@@ -30022,7 +30022,8 @@ struct SSEParseResult {
 
 static SSEParseResult
 sse_parse(const std::vector<std::string> &chunks,
-          size_t max_event_length = CPPHTTPLIB_SSE_MAX_EVENT_LENGTH) {
+          size_t max_event_length = CPPHTTPLIB_SSE_MAX_EVENT_LENGTH,
+          const std::function<bool()> &interrupted = nullptr) {
   SSEParseResult r;
   detail::SSEParser parser(
       "",
@@ -30040,7 +30041,7 @@ sse_parse(const std::vector<std::string> &chunks,
       },
       max_event_length);
   for (const auto &chunk : chunks) {
-    if (!parser.parse(chunk.data(), chunk.size())) {
+    if (!parser.parse(chunk.data(), chunk.size(), interrupted)) {
       r.ok = false;
       break;
     }
@@ -30270,6 +30271,14 @@ TEST(SSEParserTest, SameResultAtEveryChunkBoundary) {
     }
     EXPECT_EQ(sse_parse(bytes).trace, expected) << "byte by byte";
   }
+}
+
+TEST(SSEParserTest, InterruptedOnlyBetweenEvents) {
+  auto r = sse_parse(
+      std::vector<std::string>{"id: 1\ndata: a\n\nid: 2\ndata: b\n\n"},
+      CPPHTTPLIB_SSE_MAX_EVENT_LENGTH, [] { return true; });
+  EXPECT_TRUE(r.ok);
+  EXPECT_EQ("id[1]event[message|a|1]", r.trace);
 }
 
 TEST(SSEParserTest, MaxEventLength) {
@@ -30599,6 +30608,22 @@ TEST_F(SSEIntegrationTest, StopFromAsyncMessageHandler) {
   EXPECT_EQ(std::future_status::ready, done.wait_for(std::chrono::seconds(5)));
   sse.stop();
   EXPECT_FALSE(sse.is_connected());
+}
+
+TEST_F(SSEIntegrationTest, StopFromHandlerSkipsRestOfChunk) {
+  Client client("localhost", get_port());
+  sse::SSEClient sse(client, "/events");
+  std::vector<std::string> ids;
+  sse.on_message([&](const sse::SSEMessage &msg) {
+    ids.push_back(msg.id);
+    sse.stop();
+  });
+
+  send_event("id: 1\ndata: first\n\nid: 2\ndata: second\n\n");
+  sse.start();
+
+  EXPECT_EQ(ids, (std::vector<std::string>{"1"}));
+  EXPECT_EQ("1", sse.last_event_id());
 }
 
 // Test: Manual stop

@@ -4887,8 +4887,10 @@ public:
             size_t max_event_length = CPPHTTPLIB_SSE_MAX_EVENT_LENGTH);
 
   // Returns false once the line and the event still waiting for their end
-  // exceed max_event_length. 0 means no limit.
-  bool parse(const char *buf, size_t n);
+  // exceed max_event_length. 0 means no limit. Once interrupted() is true
+  // after an event, the rest is dropped.
+  bool parse(const char *buf, size_t n,
+             const std::function<bool()> &interrupted = nullptr);
 
 private:
   void parse_line(const std::string &line);
@@ -5445,7 +5447,8 @@ inline SSEParser::SSEParser(std::string last_event_id, EventHandler on_event,
   msg_.id = std::move(last_event_id);
 }
 
-inline bool SSEParser::parse(const char *buf, size_t n) {
+inline bool SSEParser::parse(const char *buf, size_t n,
+                             const std::function<bool()> &interrupted) {
   // What is left in the buffer has no line ending
   auto search_pos = buffer_.size();
   buffer_.append(buf, n);
@@ -5474,6 +5477,12 @@ inline bool SSEParser::parse(const char *buf, size_t n) {
     }
 
     parse_line(line);
+
+    // Only between events, so that none is lost after its id was reported
+    if (line.empty() && interrupted && interrupted()) {
+      buffer_.clear();
+      return true;
+    }
   }
 
   // Keep unprocessed data in buffer
@@ -5658,10 +5667,8 @@ inline void SSEClient::run_event_loop() {
     // bounded instead of the whole body.
     auto handle = client_.open_stream("GET", path_, {}, request_headers);
     handle.body_reader_.payload_max_length = 0;
-    // stop() ends a read that is waiting for the next event
-    if (handle.stream_) {
-      handle.stream_->set_read_interrupt([this] { return !running_.load(); });
-    }
+    auto interrupted = [this] { return !running_.load(); };
+    if (handle.stream_) { handle.stream_->set_read_interrupt(interrupted); }
     stream::Result result{std::move(handle)};
 
     // Connection error handling
@@ -5710,7 +5717,7 @@ inline void SSEClient::run_event_loop() {
     auto event_too_long = false;
 
     while (running_.load() && result.next()) {
-      if (!parser.parse(result.data(), result.size())) {
+      if (!parser.parse(result.data(), result.size(), interrupted)) {
         if (on_error_) { on_error_(Error::ExceedMaxPayloadSize); }
         event_too_long = true;
         break;
