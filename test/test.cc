@@ -8876,6 +8876,19 @@ TEST_F(ServerTest, GetMethodDirMountWithoutTrailingSlash) {
   EXPECT_EQ("./dir/", res->get_header_value("Location"));
 }
 
+TEST_F(ServerTest, GetMethodDirMountWithoutTrailingSlashKeepsQuery) {
+  auto res = cli_.Get("/mount/dir?a=1&b=x%2Fy%26z");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::MovedPermanently_301, res->status);
+  EXPECT_EQ("./dir/?a=1&b=x/y%26z", res->get_header_value("Location"));
+
+  cli_.set_follow_location(true);
+  res = cli_.Get("/mount/dir?a=1");
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("./dir/?a=1", res->location);
+}
+
 TEST_F(ServerTest, GetMethodDirWithLeadingDoubleSlash) {
   auto res = cli_.Get("//dir");
   ASSERT_TRUE(res) << "Error: " << to_string(res.error());
