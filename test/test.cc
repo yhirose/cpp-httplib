@@ -4078,6 +4078,24 @@ TEST(ClientStopTest, StopEndsTheWaitForTheHeadOfAStream) {
       Error::Read);
 }
 
+TEST(ClientStopTest, StopEndsAnSSEClientWithoutAnError) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  Client cli("127.0.0.1", listener.port);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  sse::SSEClient sse(cli, "/");
+  auto error = Error::Success;
+  sse.on_error([&](Error err) { error = err; });
+  expect_stop_ends(
+      sse, listener,
+      [&] {
+        sse.start();
+        return error;
+      },
+      Error::Success);
+}
+
 #ifdef CPPHTTPLIB_SSL_ENABLED
 // A server that never answers the ClientHello
 TEST(ClientStopTest, StopEndsATlsHandshake) {
@@ -30493,24 +30511,21 @@ TEST_F(SSEIntegrationTest, OnEventForSpecificTypes) {
 TEST_F(SSEIntegrationTest, OnErrorCallback) {
   // Connect to a non-existent port
   Client client("localhost", 59999);
+  // Windows takes about 2 seconds to report a refused connection
+  client.set_connection_timeout(std::chrono::milliseconds(100));
   sse::SSEClient sse(client, "/events");
 
-  std::atomic<bool> error_called{false};
-  Error received_error = Error::Success;
-
+  auto received_error = Error::Success;
   sse.on_error([&](Error err) {
-    error_called.store(true);
     received_error = err;
+    sse.stop();
   });
 
   sse.set_reconnect_interval(50);
   sse.set_max_reconnect_attempts(1);
 
-  sse.start_async();
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  sse.stop();
+  sse.start();
 
-  EXPECT_TRUE(error_called.load());
   EXPECT_NE(received_error, Error::Success);
 }
 
