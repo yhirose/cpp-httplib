@@ -3338,7 +3338,14 @@ private:
   virtual bool is_ssl() const;
 
   void transfer_socket_ownership_to_handle(StreamHandle &handle);
-  StreamHandle open_stream_(Request &req);
+  friend class sse::SSEClient;
+  StreamHandle open_stream_(const std::string &method, const std::string &path,
+                            const Headers &headers,
+                            const std::function<bool()> &interrupted,
+                            const std::string &body = {},
+                            const std::string &content_type = {});
+  StreamHandle open_stream_(Request &req,
+                            const std::function<bool()> &interrupted);
   void add_credential_headers(Request &req);
   std::string proxy_target_prefix() const;
 
@@ -3584,6 +3591,7 @@ public:
   void set_error_logger(ErrorLogger error_logger);
 
 private:
+  friend class sse::SSEClient;
   std::unique_ptr<ClientImpl> cli_;
 
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -5665,9 +5673,10 @@ inline void SSEClient::run_event_loop() {
 
     // Open streaming connection. An event stream has no end, so each event is
     // bounded instead of the whole body.
-    auto handle = client_.open_stream("GET", path_, {}, request_headers);
-    handle.body_reader_.payload_max_length = 0;
     auto interrupted = [this] { return !running_.load(); };
+    auto handle =
+        client_.cli_->open_stream_("GET", path_, request_headers, interrupted);
+    handle.body_reader_.payload_max_length = 0;
     if (handle.stream_) { handle.stream_->set_read_interrupt(interrupted); }
     stream::Result result{std::move(handle)};
 
@@ -17803,26 +17812,34 @@ ClientImpl::open_stream(const std::string &method, const std::string &path,
                         const Params &params, const Headers &headers,
                         const std::string &body,
                         const std::string &content_type) {
+  return open_stream_(method,
+                      params.empty() ? path : append_query_params(path, params),
+                      headers, nullptr, body, content_type);
+}
+
+inline ClientImpl::StreamHandle ClientImpl::open_stream_(
+    const std::string &method, const std::string &path, const Headers &headers,
+    const std::function<bool()> &interrupted, const std::string &body,
+    const std::string &content_type) {
   // Encode the target exactly like the buffered send path does, so that the
   // same `path` produces the same request line through either API.
-  auto raw_query_path =
-      params.empty() ? path : append_query_params(path, params);
-
   Request req;
   req.method = method;
-  req.path = detail::encode_request_target(raw_query_path, path_encode_);
+  req.path = detail::encode_request_target(path, path_encode_);
   req.headers = headers;
   req.body = body;
 
   prepare_default_headers(req, true, content_type);
 
-  auto handle = open_stream_(req);
+  auto handle = open_stream_(req, interrupted);
   // Like a buffered request, a stream that fails to open is reported once
   if (handle.error != Error::Success) { output_error_log(handle.error, &req); }
   return handle;
 }
 
-inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req) {
+inline ClientImpl::StreamHandle
+ClientImpl::open_stream_(Request &req,
+                         const std::function<bool()> &interrupted) {
   StreamHandle handle;
   handle.response = detail::make_unique<Response>();
   handle.error = Error::Success;
@@ -17833,6 +17850,13 @@ inline ClientImpl::StreamHandle ClientImpl::open_stream_(Request &req) {
     // A request in flight uses socket_ without holding socket_mutex_
     std::lock_guard<std::recursive_mutex> request_mutex_guard(request_mutex_);
     if (send_depth_ == 0) { stop_requested_ = false; }
+    // A stop() before the reset above would be lost. Check the event loop
+    // after the reset, so that a later stop() reaches prepare_socket().
+    if (interrupted && interrupted()) {
+      handle.error = Error::Canceled;
+      handle.response.reset();
+      return handle;
+    }
     std::unique_lock<std::mutex> guard(socket_mutex_);
 
     auto success = true;

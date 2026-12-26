@@ -4065,6 +4065,31 @@ TEST_F(ConnectRaceTest, StopEndsARacingConnect) {
 }
 #endif
 
+// A request waiting for a response keeps the SSE worker from opening its
+// stream until stop() ends that request. The worker must not then connect.
+TEST(ClientStopTest, StopBeforeTheSSEStreamOpens) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+
+  std::atomic<int> connections{0};
+  Client cli("127.0.0.1", listener.port);
+  cli.set_socket_options([&](socket_t) { connections++; });
+  cli.set_read_timeout(std::chrono::seconds(3));
+  auto request = std::async(std::launch::async, [&] { cli.Get("/"); });
+  auto peer = listener.accept();
+  auto close_peer = detail::scope_exit([&] { detail::close_socket(peer); });
+  ASSERT_NE(INVALID_SOCKET, peer);
+  ASSERT_TRUE(receives_a_byte(peer));
+
+  sse::SSEClient sse(cli, "/events");
+  sse.start_async();
+  // Give the worker time to queue behind the request.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  sse.stop();
+  request.get();
+  EXPECT_EQ(1, connections.load());
+}
+
 // The stream holds the socket while it waits for the head, out of the reach
 // of shutdown()
 TEST(ClientStopTest, StopEndsTheWaitForTheHeadOfAStream) {
