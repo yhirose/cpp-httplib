@@ -4832,7 +4832,8 @@ public:
   // Non-blocking start - runs in background thread
   void start_async();
 
-  // Stop the client (thread-safe)
+  // Stop the client (thread-safe). After a stop() from a callback, call it
+  // again from another thread before the next start_async().
   void stop();
 
 private:
@@ -4866,6 +4867,7 @@ private:
 
   // Async support
   std::thread async_thread_;
+  std::mutex async_thread_mutex_;
 };
 
 } // namespace sse
@@ -5618,14 +5620,24 @@ inline void SSEClient::start() {
 }
 
 inline void SSEClient::start_async() {
+  std::lock_guard<std::mutex> lock(async_thread_mutex_);
   running_.store(true);
   async_thread_ = std::thread([this]() { run_event_loop(); });
 }
 
 inline void SSEClient::stop() {
-  running_.store(false);
+  std::thread worker;
+  {
+    std::lock_guard<std::mutex> lock(async_thread_mutex_);
+    running_.store(false);
+    // A callback cannot join its own thread.
+    if (async_thread_.get_id() != std::this_thread::get_id()) {
+      worker = std::move(async_thread_);
+    }
+  }
   client_.stop(); // Cancel any pending operations
-  if (async_thread_.joinable()) { async_thread_.join(); }
+  // Without the lock, since a callback may be calling stop() too.
+  if (worker.joinable()) { worker.join(); }
 }
 
 inline void SSEClient::run_event_loop() {
