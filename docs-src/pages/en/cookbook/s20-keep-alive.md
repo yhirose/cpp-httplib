@@ -34,7 +34,7 @@ svr.set_keep_alive_timeout(10s);
 ## Tuning ideas
 
 **Too many idle connections eating resources**  
-Shorten the timeout so idle connections drop and release their worker threads. If you want to keep them open, turn on keep-alive parking instead (see below).
+Shorten the timeout so idle connections drop and release their worker threads. They don't keep other connections from being served even if you leave them open: once the connections outnumber the threads, an idle one no longer holds a thread (see below).
 
 ```cpp
 svr.set_keep_alive_timeout(2s);
@@ -52,24 +52,22 @@ Set `set_keep_alive_max_count(1)` and every request gets its own connection. Mos
 
 ## Relationship with the thread pool
 
-By default, a Keep-Alive connection holds a worker thread for its entire lifetime. The pool adds threads under load, up to its maximum thread count (4× the base count by default). If open connections outnumber that maximum, new connections wait in the queue until one closes. For thread counts, see [S21. Configure the thread pool](../s21-thread-pool).
+As long as there is a thread for every connection, a Keep-Alive connection holds its worker thread while it waits for its next request. The pool adds threads under load, up to its maximum thread count (4× the base count by default). For thread counts, see [S21. Configure the thread pool](../s21-thread-pool).
 
-## Keep idle connections off the threads
+Once the connections outnumber that maximum, a connection waiting for its next request is handed to an event loop instead, and goes back to a worker when the request arrives. This is called keep-alive parking. An idle connection then costs a socket and some memory (well under a kilobyte, about 30 KB with TLS) instead of a thread, and the connections take turns instead of waiting for one to close. `SSLServer` works the same way. With your own task queue, parking stays off until the queue tells how many threads it has (see [S21. Configure the thread pool](../s21-thread-pool)).
 
-> **Note:** Keep-alive parking is experimental. Its behavior may change in a future release.
-
-```cpp
-svr.set_keep_alive_parking(true); // call it before listen()
-```
-
-Keep-alive parking changes that once the connections outnumber the threads. A connection waiting for its next request is then handed to an event loop instead of keeping its worker thread, and goes back to a worker when the request arrives. An idle connection costs a socket and some memory (well under a kilobyte, about 30 KB with TLS) instead of a thread, and the connections take turns instead of waiting for one to close. As long as there is a thread for every connection, each keeps its own as before. `SSLServer` supports it too. Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every server. If you use your own task queue, it also has to tell how many threads it has (see [S21. Configure the thread pool](../s21-thread-pool)).
-
-What changes once the connections outnumber the threads:
+Keep these in mind:
 
 - Consecutive requests on one connection may run on different threads, so don't keep per-connection state in `thread_local` variables. This can happen, though rarely, even while there is a thread for every connection.
 - Handing the connection over to a worker adds roughly 10-20 µs to a request that takes the way through the event loop. It only shows with very light handlers and a client as near as loopback.
 - A handler, a content provider and a WebSocket still hold their thread while they run.
 
-The full list is in the [README](https://github.com/yhirose/cpp-httplib/blob/master/README.md#keep-alive-parking).
+To give every connection its own thread until it closes, turn parking off. Connections beyond the maximum thread count then wait in the queue until one closes.
+
+```cpp
+svr.set_keep_alive_parking(false); // call it before listen()
+```
+
+Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `false` turns it off for every server. The full list of what parking changes is in the [README](https://github.com/yhirose/cpp-httplib/blob/master/README.md#keep-alive-parking).
 
 > **Note:** For the client side, see [C14. Understand connection reuse and Keep-Alive behavior](../c14-keep-alive). Even when the server closes the connection on timeout, the client reconnects automatically.

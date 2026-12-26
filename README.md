@@ -619,7 +619,7 @@ svr.set_accept_handler([](socket_t sock) {
 ```
 
 > [!NOTE]
-> The handler runs on the thread that accepts connections, so a slow handler delays every new connection. With `set_keep_alive_parking(true)`, that thread also hands out the next requests on kept-alive connections once the connections outnumber the threads, so those wait too. The server owns `sock` and closes it after a refusal, so the handler must not close it. If the handler throws, the connection is closed and the error logger receives `Error::UserCallbackException`.
+> The handler runs on the thread that accepts connections, so a slow handler delays every new connection. Once the connections outnumber the threads, that thread also hands out the next requests on kept-alive connections ([keep-alive parking](#keep-alive-parking)), so those wait too. The server owns `sock` and closes it after a refusal, so the handler must not close it. If the handler throws, the connection is closed and the error logger receives `Error::UserCallbackException`.
 
 ### Handler execution order
 
@@ -965,18 +965,20 @@ svr.set_keep_alive_timeout(10);  // Default is 5
 
 #### Keep-alive parking
 
-> [!NOTE]
-> Keep-alive parking is experimental. Its behavior may change in a future release.
+As long as there is a thread for every connection, a kept-alive connection holds its thread while it waits for its next request. Once the connections outnumber the threads, one that waits is handed to an event loop instead, and goes back to a worker when the request arrives. An idle connection then costs a socket and some memory instead of a thread, and the connections take turns.
+
+> [!IMPORTANT]
+> Do not keep the state of a connection in `thread_local` variables: its next request may run on another thread.
 
 ```cpp
-svr.set_keep_alive_parking(true); // Call it before listen()
+svr.set_keep_alive_parking(false); // Default is true. Call it before listen()
 ```
 
-Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `true` turns it on for every `Server` from the start. It takes effect with the default `ThreadPool`, and with a task queue of your own only if that [tells how many threads it has](#override-the-default-thread-pool-with-yours). With any other queue, or if the event loop cannot be set up, the server serves as it does without it.
+Without parking, every connection holds its thread until it is closed, and connections beyond the thread count wait for that. Defining `CPPHTTPLIB_KEEPALIVE_PARKING` as `false` turns it off for every `Server`.
 
-By default, a kept-alive connection holds a worker thread while it waits for its next request, so connections beyond the thread count wait for one to be closed. Keep-alive parking changes that once the connections outnumber the threads: a connection waiting for its next request is then handed to an event loop, and goes back to a worker when the request arrives. An idle connection costs a socket and some memory instead of a thread, and the connections take turns. As long as there is a thread for every connection, each keeps its own as before.
+Parking takes effect with the default `ThreadPool`, and with a task queue of your own only if that [tells how many threads it has](#override-the-default-thread-pool-with-yours). With any other queue, if the event loop cannot be set up, or if a `Server` that has listened before listens again in a `fork()`ed process, the server serves as it does without it. Only one thread at a time may listen on a `Server` that parks connections.
 
-With it, once the connections outnumber the threads:
+Once the connections outnumber the threads:
 
 - When the [max queued requests](#max-queued-requests) limit is reached, only a connection that has just been accepted is closed. One that comes back from the event loop with a request waits for room.
 - Handing the connection over to a worker adds roughly 10-20 µs to a request that takes the way through the event loop. It only shows when the client is as near as loopback and the handlers are very light: in our measurements, 64 connections sending without a pause to 32 threads got about 10-25% fewer requests per second over loopback, and fewer still when other programs kept every core busy.
@@ -988,6 +990,7 @@ Whether or not the connections outnumber the threads:
 
 - Consecutive requests on a connection may run on different threads, though rarely while there is a thread for every connection.
 - A subclass that overrides the private `process_and_close_socket()` still gets every accepted connection, once. A connection that the override serves itself holds its thread until it is closed.
+- `stop()` can return shortly before the port is free. Wait for `listen()` to return before you bind the port again.
 - `SSLServer` runs the TLS handshake on a worker when the client starts it. Until then the connection waits like an idle one and is closed at the keep-alive timeout, not the read timeout, and `ssl_last_error()` is not set for it.
 
 ### Client address behind a reverse proxy
@@ -1052,7 +1055,7 @@ svr.new_task_queue = [] { return new ThreadPool(/*base_threads=*/12, /*max_threa
 ```
 
 Default limit is 0 (unlimited). Once the limit is reached, the listener
-will shutdown the client connection.
+closes new connections.
 
 #### Idle timeout for dynamic threads
 
@@ -1094,7 +1097,7 @@ svr.new_task_queue = [] {
 };
 ```
 
-Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](#keep-alive-parking) needs more than that: it enqueues a connection again whenever a request arrives for it in the event loop, and it has to know when the connections outnumber the threads. It therefore stays off with your queue, even after `set_keep_alive_parking(true)`, until the queue tells how many tasks of this server it can run at once:
+Each task serves one connection to its end, so `enqueue()` is called once per accepted connection. [Keep-alive parking](#keep-alive-parking) needs more than that: it enqueues a connection again whenever a request arrives for it in the event loop, and it has to know when the connections outnumber the threads. It therefore stays off with your queue until the queue tells how many tasks of this server it can run at once:
 
 ```cpp
   virtual size_t max_threads() const override { return n_; }

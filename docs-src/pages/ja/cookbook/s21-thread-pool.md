@@ -33,7 +33,7 @@ svr.new_task_queue = [] {
 };
 ```
 
-`max_threads=0`にすると動的スケーリングが無効になり、固定の`base_threads`だけで処理します。`max_queued_requests`を超えるとリクエストが拒否されます。
+`max_threads=0`にすると動的スケーリングが無効になり、固定の`base_threads`だけで処理します。`max_queued_requests`を超えると、新しい接続は閉じられます。
 
 ## 独自のスレッドプールを使う
 

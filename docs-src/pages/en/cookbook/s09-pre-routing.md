@@ -66,6 +66,6 @@ svr.set_accept_handler([](socket_t sock) {
 });
 ```
 
-The handler runs on the thread that accepts connections, so a slow handler holds up every new connection. The server closes the socket, so don't close it in the handler.
+The handler runs on the thread that accepts connections, so a slow handler holds up every new connection, and once the connections outnumber the threads, the next requests on Keep-Alive connections too. The server closes the socket, so don't close it in the handler.
 
 > **Note:** If all you want is to modify the response, `set_post_routing_handler()` is the right tool. See [S10. Add response headers with a post-routing handler](../s10-post-routing).
