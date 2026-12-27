@@ -3215,6 +3215,8 @@ protected:
   size_t socket_requests_in_flight_ = 0;
   std::thread::id socket_requests_are_from_thread_ = std::thread::id();
   bool socket_should_be_closed_when_request_is_done_ = false;
+  // Follows a cross-host redirect of the request in flight
+  ClientImpl *redirect_client_ = nullptr;
 
   // stop() ends the calls made before it, so each compares the count with the
   // one it started with. Its waits poll that: shutdown() does not reach a
@@ -3223,9 +3225,14 @@ protected:
   // These two are of the call that holds request_mutex_
   size_t stop_count_at_start_ = 0;
   size_t request_lock_depth_ = 0;
+  // Set on a redirect_client_, for a stop() made before it sends its request
+  std::function<bool()> redirecting_call_stopped_;
   std::function<bool()> stop_interrupt() const {
     auto at_start = stop_count_at_start_;
-    return [this, at_start] { return stop_count_ != at_start; };
+    return [this, at_start] {
+      return stop_count_ != at_start ||
+             (redirecting_call_stopped_ && redirecting_call_stopped_());
+    };
   }
 
   // The only way to take request_mutex_. A call starts before it waits for the
@@ -3334,6 +3341,9 @@ private:
                               Response &res, const std::string &path,
                               const std::string &location, Error &error);
   template <typename ClientType> void setup_redirect_client(ClientType &client);
+  bool send_redirect(ClientImpl &client, Request &req, Response &res,
+                     const std::string &path, const std::string &location,
+                     Error &error);
   bool handle_request(Stream &strm, Request &req, Response &res,
                       bool close_connection, Error &error);
   bool answers_auth_challenge(const Request &req, const Response &res,
@@ -18493,7 +18503,7 @@ inline bool ClientImpl::create_redirect_client(
     // needed
 
     // Execute the redirect
-    return detail::redirect(redirect_client, req, res, path, location, error);
+    return send_redirect(redirect_client, req, res, path, location, error);
 #else
     // SSL not supported - set appropriate error
     error = Error::SSLConnection;
@@ -18507,8 +18517,24 @@ inline bool ClientImpl::create_redirect_client(
     setup_redirect_client(redirect_client);
 
     // Execute the redirect
-    return detail::redirect(redirect_client, req, res, path, location, error);
+    return send_redirect(redirect_client, req, res, path, location, error);
   }
+}
+
+inline bool ClientImpl::send_redirect(ClientImpl &client, Request &req,
+                                      Response &res, const std::string &path,
+                                      const std::string &location,
+                                      Error &error) {
+  auto let_stop_reach = [this](ClientImpl *redirect_client) {
+    std::lock_guard<std::mutex> guard(socket_mutex_);
+    redirect_client_ = redirect_client;
+  };
+
+  client.redirecting_call_stopped_ = stop_interrupt();
+  let_stop_reach(&client);
+  auto se = detail::scope_exit([&] { let_stop_reach(nullptr); });
+
+  return detail::redirect(client, req, res, path, location, error);
 }
 
 // New method for robust client setup (based on basic_manual_redirect.cpp
@@ -19993,6 +20019,7 @@ inline void ClientImpl::stop() {
   std::lock_guard<std::mutex> guard(socket_mutex_);
 
   stop_count_++;
+  if (redirect_client_) { redirect_client_->stop(); }
 
   // If there is anything ongoing right now, the ONLY thread-safe thing we can
   // do is to shutdown_socket, so that threads using this socket suddenly
