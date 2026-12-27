@@ -4176,6 +4176,52 @@ TEST(ClientStopTest, StopWhileTheBodyIsCompressedEndsTheRequest) {
 }
 #endif
 
+// POST / of the client goes on to the listener, which is another host for it
+static void
+with_redirect_to(const SilentListener &listener,
+                 const std::function<void(Client &cli)> &use_client) {
+  Server svr;
+  svr.Post("/", [&](const Request &, Response &res) {
+    res.set_redirect("http://127.0.0.1:" + std::to_string(listener.port),
+                     StatusCode::TemporaryRedirect_307);
+  });
+  auto port = svr.bind_to_any_port("127.0.0.1");
+  auto thread = std::thread([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    thread.join();
+  });
+  svr.wait_until_ready();
+
+  Client cli("127.0.0.1", port);
+  cli.set_follow_location(true);
+  cli.set_read_timeout(std::chrono::seconds(3));
+  use_client(cli);
+}
+
+TEST(ClientStopTest, StopReachesTheSocketToAnotherHost) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+  // More than the socket buffers take
+  std::string body(16 * 1024 * 1024, 'a');
+  with_redirect_to(listener, [&](Client &cli) {
+    expect_stop_ends(
+        cli, listener,
+        [&] { return cli.Post("/", body, "text/plain").error(); },
+        Error::Write);
+  });
+}
+
+TEST(ClientStopTest, StopBeforeARedirectToAnotherHost) {
+  SilentListener listener;
+  ASSERT_NE(INVALID_SOCKET, listener.sock);
+  with_redirect_to(listener, [&](Client &cli) {
+    // Runs between the response and the redirect
+    cli.set_logger([&](const Request &, const Response &) { cli.stop(); });
+    EXPECT_EQ(Error::Canceled, cli.Post("/", "a", "text/plain").error());
+  });
+}
+
 // The stream holds the socket while it waits for the head, out of the reach
 // of shutdown()
 TEST(ClientStopTest, StopEndsTheWaitForTheHeadOfAStream) {
