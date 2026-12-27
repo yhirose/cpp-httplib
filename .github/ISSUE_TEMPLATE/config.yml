@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/yhirose/cpp-httplib/security/advisories/new
+    about: Please report vulnerabilities privately, not in a public issue.

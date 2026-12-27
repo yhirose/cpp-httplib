@@ -27,8 +27,7 @@ cpp-httplib is a library: the application decides where to listen, which
 hosts to connect to, and how to configure it. We judge every report by the
 principles below, in order. The examples under them are not a complete list;
 a case that no example covers is decided by the principles. A report that
-does not pass them may still be a bug, and is welcome as a regular issue or
-pull request.
+does not pass them may still be a bug, and is welcome as a regular issue.
 
 ### 1. The attacker holds one of these positions
 
