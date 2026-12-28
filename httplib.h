@@ -14685,49 +14685,41 @@ inline void SSLSocketStream::set_tls_error(const tls::TlsError &err) const {
 inline ssize_t SSLSocketStream::read(char *ptr, size_t size) {
   // Describe only this read, see SocketStream::read
   error_ = Error::Success;
-  if (tls::pending(session_) > 0) {
-    tls::TlsError err;
-    auto ret = tls::read(session_, ptr, size, err);
-    if (ret == 0 || err.code == tls::ErrorCode::PeerClosed) {
-      error_ = Error::ConnectionClosed;
-    } else if (ret < 0) {
-      set_tls_error(err);
-    }
-    return ret;
-  } else if (ensure_readable()) {
-    tls::TlsError err;
-    auto ret = tls::read(session_, ptr, size, err);
-    if (ret < 0) {
-      auto n = 1000;
-#ifdef _WIN32
-      while (--n >= 0 && (err.code == tls::ErrorCode::WantRead ||
-                          (err.code == tls::ErrorCode::SyscallError &&
-                           WSAGetLastError() == WSAETIMEDOUT))) {
-#else
-      while (--n >= 0 && err.code == tls::ErrorCode::WantRead) {
-#endif
-        if (tls::pending(session_) > 0) {
-          ret = tls::read(session_, ptr, size, err);
-          if (ret >= 0) { return ret; }
-          break;
-        } else if (wait_readable()) {
-          std::this_thread::sleep_for(std::chrono::microseconds{10});
-          ret = tls::read(session_, ptr, size, err);
-          if (ret >= 0) { return ret; }
-        } else {
-          error_ = wait_readable_error(read_interrupted_);
-          break;
-        }
-      }
-      assert(ret < 0);
-      set_tls_error(err);
-    } else if (ret == 0 || err.code == tls::ErrorCode::PeerClosed) {
-      error_ = Error::ConnectionClosed;
-    }
-    return ret;
-  } else {
+
+  // Data already decrypted is returned without touching the socket
+  auto buffered = tls::pending(session_) > 0;
+  if (!buffered && !ensure_readable()) {
     error_ = wait_readable_error(read_interrupted_);
     return -1;
+  }
+
+  // On a blocking socket, the TLS library itself would wait for the rest of a
+  // record, past the max timeout and the read interrupt.
+  if (!buffered) { set_nonblocking(sock_, true); }
+  auto se = scope_exit([&] {
+    if (!buffered) { set_nonblocking(sock_, false); }
+  });
+
+  while (true) {
+    tls::TlsError err;
+    auto ret = tls::read(session_, ptr, size, err);
+    if (ret > 0) { return ret; }
+    if (ret == 0 || err.code == tls::ErrorCode::PeerClosed) {
+      error_ = Error::ConnectionClosed;
+      return ret;
+    }
+
+    if (err.code == tls::ErrorCode::WantRead) {
+      if (wait_readable()) { continue; }
+      error_ = wait_readable_error(read_interrupted_);
+    } else if (err.code == tls::ErrorCode::WantWrite) {
+      // Not wait_writable(), whose peer check makes the socket blocking again
+      if (select_write(sock_, write_timeout_sec_, write_timeout_usec_) > 0) {
+        continue;
+      }
+    }
+    set_tls_error(err);
+    return ret;
   }
 }
 
