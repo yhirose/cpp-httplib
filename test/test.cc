@@ -4202,13 +4202,12 @@ with_redirect_to(const SilentListener &listener,
 TEST(ClientStopTest, StopReachesTheSocketToAnotherHost) {
   SilentListener listener;
   ASSERT_NE(INVALID_SOCKET, listener.sock);
-  // More than the socket buffers take
-  std::string body(16 * 1024 * 1024, 'a');
+  // Large enough to wait for 100 Continue, which the stop ends
+  std::string body(CPPHTTPLIB_EXPECT_100_THRESHOLD, 'a');
   with_redirect_to(listener, [&](Client &cli) {
     expect_stop_ends(
         cli, listener,
-        [&] { return cli.Post("/", body, "text/plain").error(); },
-        Error::Write);
+        [&] { return cli.Post("/", body, "text/plain").error(); }, Error::Read);
   });
 }
 
@@ -29364,6 +29363,54 @@ TEST(ErrorHandlingTest, Expect100ContinueProbeTimeoutIsNotReported) {
         }
         wait_for_close(sock);
       });
+}
+
+// A response that begins while the client waits for 100 Continue is the answer
+// to the request, so a status line it cannot parse is not skipped.
+TEST(ErrorHandlingTest, Expect100ContinueMalformedStatusLine) {
+  with_single_response("garbage\r\n"
+                       "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                       [](Client &cli) {
+                         std::string body(CPPHTTPLIB_EXPECT_100_THRESHOLD, 'a');
+                         auto res = cli.Post("/", body, "text/plain");
+                         ASSERT_FALSE(res);
+                         EXPECT_EQ(Error::Read, res.error());
+                       });
+}
+
+static void expect_ok_to_a_large_post(Client &cli) {
+  cli.set_read_timeout(std::chrono::seconds(3));
+  std::string body(CPPHTTPLIB_EXPECT_100_THRESHOLD, 'a');
+  auto res = cli.Post("/", body, "text/plain");
+  ASSERT_TRUE(res) << to_string(res.error());
+  EXPECT_EQ(StatusCode::OK_200, res->status);
+  EXPECT_EQ("ok", res->body);
+}
+
+TEST(Expect100ContinueTest, StatusLineArrivesInParts) {
+  with_single_response("HTTP/1.", expect_ok_to_a_large_post, [](socket_t sock) {
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND + 200));
+    const std::string rest = "1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    detail::send_socket(sock, rest.data(), rest.size(), 0);
+  });
+}
+
+// The body goes out after the timeout even if an interim response came first
+TEST(Expect100ContinueTest, OnlyEarlyHintsArrive) {
+  with_single_response("HTTP/1.1 103 Early Hints\r\n\r\n",
+                       expect_ok_to_a_large_post, [](socket_t sock) {
+                         // The body arrives only once the client has stopped
+                         // waiting
+                         char buf[256];
+                         if (::recv(sock, buf, sizeof(buf), 0) > 0) {
+                           const std::string response =
+                               "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                           detail::send_socket(sock, response.data(),
+                                               response.size(), 0);
+                         }
+                         wait_for_close(sock);
+                       });
 }
 
 TEST(ETagTest, StaticFileETagAndIfNoneMatch) {

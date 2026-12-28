@@ -3327,7 +3327,8 @@ private:
 
   socket_t create_client_socket(Error &error) const;
   bool read_response_line(Stream &strm, const Request &req, Response &res,
-                          bool skip_100_continue = true) const;
+                          bool skip_100_continue = true,
+                          bool *no_response_yet = nullptr) const;
   bool write_request(Stream &strm, Request &req, bool close_connection,
                      const detail::BodyProgress &progress, Error &error,
                      bool skip_body, bool &rejected_locally);
@@ -4388,7 +4389,8 @@ public:
   const char *ptr() const;
   size_t size() const;
   bool end_with_crlf() const;
-  bool getline();
+  // first_byte is the start of the line, if the caller has already read it
+  bool getline(const char *first_byte = nullptr);
 
 private:
   void append(char c);
@@ -7063,15 +7065,18 @@ inline bool stream_line_reader::end_with_crlf() const {
   return size() >= 2 && end[-2] == '\r' && end[-1] == '\n';
 }
 
-inline bool stream_line_reader::getline() {
+inline bool stream_line_reader::getline(const char *first_byte) {
   fixed_buffer_used_size_ = 0;
   growable_buffer_.clear();
+  if (first_byte) { append(*first_byte); }
 
-#ifndef CPPHTTPLIB_ALLOW_LF_AS_LINE_TERMINATOR
-  char prev_byte = 0;
+#ifdef CPPHTTPLIB_ALLOW_LF_AS_LINE_TERMINATOR
+  if (first_byte && *first_byte == '\n') { return true; }
+#else
+  char prev_byte = first_byte ? *first_byte : 0;
 #endif
 
-  for (size_t i = 0;; i++) {
+  while (true) {
     // Fast path: whatever the stream has already buffered can be scanned for
     // the terminator in one pass. Asking for a byte at a time costs a virtual
     // call, a bounds check and a one-byte copy per character of the request.
@@ -7107,7 +7112,6 @@ inline bool stream_line_reader::getline() {
 #endif
       append(buffered, take);
       strm_.consume_buffered(take);
-      i += take;
       if (terminated) { return true; }
       continue;
     }
@@ -7123,7 +7127,7 @@ inline bool stream_line_reader::getline() {
     if (n < 0) {
       return false;
     } else if (n == 0) {
-      if (i == 0) {
+      if (size() == 0) {
         return false;
       } else {
         break;
@@ -17639,12 +17643,27 @@ inline bool ClientImpl::prepare_socket(
 
 inline bool ClientImpl::read_response_line(Stream &strm, const Request &req,
                                            Response &res,
-                                           bool skip_100_continue) const {
+                                           bool skip_100_continue,
+                                           bool *no_response_yet) const {
   std::array<char, 2048> buf{};
 
   detail::stream_line_reader line_reader(strm, buf.data(), buf.size());
 
-  if (!line_reader.getline()) { return false; }
+  // With no_response_yet, only the wait for a status line to begin is short. It
+  // reads a byte, as a TLS socket can be readable with no response in it.
+  auto next_line = [&] {
+    if (!no_response_yet) { return line_reader.getline(); }
+    char first_byte;
+    strm.set_read_timeout(CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND / 1000,
+                          (CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND % 1000) *
+                              1000);
+    auto n = strm.read(&first_byte, 1);
+    strm.set_read_timeout(read_timeout_sec_, read_timeout_usec_);
+    *no_response_yet = n < 0 && strm.get_error() == Error::Timeout;
+    return n > 0 && line_reader.getline(&first_byte);
+  };
+
+  if (!next_line()) { return false; }
 
   if (!detail::parse_status_line(line_reader.ptr(), res.version, res.status,
                                  res.reason)) {
@@ -17667,7 +17686,7 @@ inline bool ClientImpl::read_response_line(Stream &strm, const Request &req,
                               CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH)) {
       return false;
     }
-    if (!line_reader.getline()) { return false; } // next response line
+    if (!next_line()) { return false; }
 
     if (!detail::parse_status_line(line_reader.ptr(), res.version, res.status,
                                    res.reason)) {
@@ -19025,21 +19044,23 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
 
   // Handle Expect: 100-continue.
   //
-  // Wait for an interim/early response by attempting to read the status line
-  // under a short timeout, instead of trusting raw socket readability. Over
-  // TLS, post-handshake records (e.g. session tickets) make the socket
-  // readable without any HTTP response being available; relying on
-  // `select_read` there caused the body to be withheld forever and the
-  // request to fail with `Read` (#2458). If no status line arrives within the
-  // timeout, send the body anyway (matching curl's behavior).
+  // Wait for an interim/early response by attempting to read the status line,
+  // instead of trusting raw socket readability. Over TLS, post-handshake
+  // records (e.g. session tickets) make the socket readable without any HTTP
+  // response being available; relying on `select_read` there caused the body
+  // to be withheld forever and the request to fail with `Read` (#2458). If no
+  // status line begins within the timeout, send the body anyway (matching
+  // curl's behavior). One that begins but cannot be read is an error.
   auto status_line_read = false;
   if (expect_100_continue && write_request_success) {
     if (CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND > 0) {
-      time_t sec = CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND / 1000;
-      time_t usec = (CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND % 1000) * 1000;
-      strm.set_read_timeout(sec, usec);
-      status_line_read = read_response_line(strm, req, res, false);
-      strm.set_read_timeout(read_timeout_sec_, read_timeout_usec_);
+      auto no_response_yet = false;
+      status_line_read =
+          read_response_line(strm, req, res, false, &no_response_yet);
+      if (!status_line_read && !no_response_yet) {
+        error = detail::response_read_error(strm);
+        return false;
+      }
     }
 
     if (!status_line_read) {
