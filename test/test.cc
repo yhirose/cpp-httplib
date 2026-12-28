@@ -12804,6 +12804,81 @@ TEST(SSLClientServerTest, ReadTimeoutBoundsTheWholeRequestHead) {
 }
 #endif
 
+#ifdef CPPHTTPLIB_SSL_ENABLED
+// Sends the header of a TLS record, then its content a byte at a time, until
+// the peer closes the connection or three seconds have passed. Returns whether
+// the peer closed it.
+static bool trickle_tls_record(socket_t sock) {
+  const char header[] = {0x17, 0x03, 0x03, 0x40, 0x00};
+  if (detail::send_socket(sock, header, sizeof(header), 0) <= 0) {
+    return true;
+  }
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (detail::send_socket(sock, "a", 1, 0) <= 0) { return true; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  return false;
+}
+
+TEST(SSLClientServerTest, ReadTimeoutBoundsARequestHeadInOneSlowRecord) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  svr.Get("/", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+  svr.set_read_timeout(0, 500000);
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  auto sock = INVALID_SOCKET;
+  SSLClient cli(HOST, port);
+  cli.enable_server_certificate_verification(false);
+  cli.set_keep_alive(true);
+  cli.set_socket_options([&](socket_t s) { sock = s; });
+  ASSERT_TRUE(cli.Get("/"));
+
+  EXPECT_TRUE(trickle_tls_record(sock));
+}
+
+TEST(MaxTimeoutTest, ResponseInOneSlowRecord) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  std::atomic<socket_t> sock{INVALID_SOCKET};
+  svr.set_accept_handler([&](socket_t s) {
+    sock = s;
+    return true;
+  });
+  svr.Get("/", [&](const Request &, Response &) { trickle_tls_record(sock); });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t = thread([&]() { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  SSLClient cli(HOST, port);
+  cli.enable_server_certificate_verification(false);
+  cli.set_max_timeout(std::chrono::milliseconds(500));
+
+  auto start = std::chrono::steady_clock::now();
+  auto res = cli.Get("/");
+  auto elapsed = std::chrono::steady_clock::now() - start;
+
+  ASSERT_FALSE(res);
+  EXPECT_EQ(Error::Timeout, res.error());
+  EXPECT_LT(elapsed, std::chrono::seconds(2));
+}
+#endif
+
 TEST(ServerRequestParsingTest, TrimWhitespaceFromHeaderValues) {
   Server svr;
   std::string header_value;
