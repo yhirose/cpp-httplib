@@ -29,6 +29,9 @@ env:
   # CI runners. Run with workflow_dispatch + a custom filter to include them.
   GTEST_FILTER: ${{ github.event.inputs.gtest_filter || '-*_Online' }}
 
+permissions:
+  contents: read
+
 jobs:
   style-check:
     # Uses the macOS runner's pre-installed Homebrew so clang-format tracks
@@ -513,8 +516,6 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    permissions:
-      contents: read
     if: >
       (github.event_name == 'push') ||
       (github.event_name == 'pull_request'  &&

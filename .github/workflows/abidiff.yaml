@@ -13,6 +13,9 @@ defaults:
   run:
     shell: sh
 
+permissions:
+  contents: read
+
 jobs:
   abi:
     runs-on: ubuntu-latest
