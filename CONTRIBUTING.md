@@ -2,7 +2,7 @@
 
 Pull requests from outside contributors are not being accepted for now. Please [open an issue](https://github.com/yhirose/cpp-httplib/issues) instead. Bug reports are as welcome as ever.
 
-Please use the issue forms. An issue that does not follow them, or a bug reported through the feature request form, may be closed with a request to file it again. Accounts that knowingly give false answers in the forms, by hand or through an agent, will be blocked.
+Please use the issue forms. An issue that does not follow them, or a bug reported through the feature request form, may be closed with a request to file it again. Accounts that knowingly give false answers in the forms, by hand or through an agent, may be blocked.
 
 A good bug report has:
 
