@@ -2,6 +2,9 @@ name: No Exceptions Test
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   test-no-exceptions:
     runs-on: ubuntu-latest

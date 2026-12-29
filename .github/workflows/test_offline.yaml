@@ -17,6 +17,9 @@ concurrency:
 env:
   GTEST_FILTER: "-*.*_Online"
 
+permissions:
+  contents: read
+
 jobs:
   ubuntu:
     runs-on: ubuntu-latest

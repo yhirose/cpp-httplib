@@ -2,6 +2,9 @@ name: Proxy Test
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   test-proxy:
     runs-on: ubuntu-latest
