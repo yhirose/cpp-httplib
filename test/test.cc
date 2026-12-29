@@ -20094,6 +20094,7 @@ TEST(SSLClientServerTest, TlsVerifyHostnameSanType) {
   bool ip_matched_via_dns_san = true;
   bool dns_matched_via_ip_san = true;
   bool cn_matched_next_to_dns_san = true;
+  bool parent_domain_matched = true;
 
   SSLClient cli(HOST, port);
   cli.enable_server_certificate_verification(true);
@@ -20110,6 +20111,7 @@ TEST(SSLClientServerTest, TlsVerifyHostnameSanType) {
     ip_matched_via_dns_san = ctx.check_hostname("97.46.122.122");
     dns_matched_via_ip_san = ctx.check_hostname("b.zz");
     cn_matched_next_to_dns_san = ctx.check_hostname("san-types");
+    parent_domain_matched = ctx.check_hostname(".zz");
 
     return true; // Accept for the purpose of this test
   });
@@ -20127,6 +20129,8 @@ TEST(SSLClientServerTest, TlsVerifyHostnameSanType) {
       << "A DNS host must not be authenticated via an iPAddress SAN";
   EXPECT_FALSE(cn_matched_next_to_dns_san)
       << "The CN must not be consulted next to a dNSName SAN (RFC 6125)";
+  EXPECT_FALSE(parent_domain_matched)
+      << "A leading dot must not stand for any subdomain";
 }
 
 // RFC 6125 6.4.3: only the leftmost label of a dNSName may be a wildcard, so
