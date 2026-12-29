@@ -33,8 +33,23 @@ body:
         - CPPHTTPLIB_* macros:
     validations:
       required: true
-  - type: textarea
-    id: notes
+  - type: dropdown
+    id: found
     attributes:
-      label: How you found it, and a fix if you have one in mind
-      description: For example while using the library, or by reviewing, fuzzing or AI analysis.
+      label: How you found it
+      options:
+        - While using the library in an application
+        - By testing, reviewing, fuzzing or AI analysis
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Where it matters in practice
+      description: Who runs into this, doing what, and why they cannot easily avoid it. See [what gets fixed](https://github.com/yhirose/cpp-httplib/blob/master/CONTRIBUTING.md#what-gets-fixed).
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: A fix, if you have one in mind
