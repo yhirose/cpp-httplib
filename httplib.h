@@ -22657,6 +22657,8 @@ inline bool verify_hostname(cert_t cert, const char *hostname) {
   if (detail::is_ip_address(hostname)) {
     return X509_check_ip_asc(x509, hostname, 0) == 1;
   }
+  // X509_check_host would take a leading dot as any subdomain
+  if (hostname[0] == '.') { return false; }
   return X509_check_host(x509, hostname, strlen(hostname),
                          X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, nullptr) == 1;
 }
