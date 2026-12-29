@@ -1,0 +1,23 @@
+name: Feature request or question
+description: Not for bugs. A bug reported here will be closed.
+body:
+  - type: checkboxes
+    id: not_a_bug
+    attributes:
+      label: Before you go on
+      options:
+        - label: This does not report a bug, a crash, a race or wrong behavior. Those go in the bug report form.
+          required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you want to do
+      description: The task in your application, rather than the change to the library.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How you do it today, and what is missing
+    validations:
+      required: true
