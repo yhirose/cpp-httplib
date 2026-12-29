@@ -6314,13 +6314,42 @@ TEST(SSLClientServerTest, UpdateCertsPemWithClientAuth) {
 }
 
 // Puts a CA that did not sign the client's certificate in the old one's place.
-static bool replace_client_ca(SSLServer &svr) {
+static bool replace_client_ca(SSLServer &svr,
+                              const char *ca_file = SERVER_CERT2_FILE) {
   std::string cert_pem, key_pem, ca_pem;
   read_file(SERVER_CERT_FILE, cert_pem);
   read_file(SERVER_PRIVATE_KEY_FILE, key_pem);
-  read_file(SERVER_CERT2_FILE, ca_pem);
+  read_file(ca_file, ca_pem);
   return svr.update_certs_pem(cert_pem.c_str(), key_pem.c_str(),
                               ca_pem.c_str());
+}
+
+// A client certificate can be listed itself, instead of the CA that signed it.
+TEST(SSLClientServerTest, UpdateCertsPemDropsListedClientCert) {
+  SSLServer svr(SERVER_CERT_FILE, SERVER_PRIVATE_KEY_FILE, SERVER_CERT2_FILE);
+  ASSERT_TRUE(svr.is_valid());
+  svr.Get("/test", [](const Request &, Response &res) {
+    res.set_content("ok", "text/plain");
+  });
+
+  auto port = svr.bind_to_any_port(HOST);
+  thread t([&] { svr.listen_after_bind(); });
+  auto se = detail::scope_exit([&] {
+    svr.stop();
+    t.join();
+  });
+  svr.wait_until_ready();
+
+  auto get = [&] {
+    SSLClient cli(HOST, port, SERVER_CERT2_FILE, SERVER_PRIVATE_KEY_FILE);
+    cli.enable_server_certificate_verification(false);
+    return cli.Get("/test");
+  };
+  auto res = get();
+  ASSERT_TRUE(res) << "Error: " << to_string(res.error());
+
+  ASSERT_TRUE(replace_client_ca(svr, CLIENT_CA_CERT_FILE));
+  EXPECT_FALSE(get());
 }
 
 TEST(SSLClientServerTest, UpdateCertsPemReplacesClientCA) {
@@ -21357,9 +21386,8 @@ TEST(SSLClientRedirectTest, KeepEveryCaCertPem) {
   EXPECT_EQ(StatusCode::OK_200, res->status);
 }
 
-#ifndef CPPHTTPLIB_WOLFSSL_SUPPORT
 // set_ca_cert_store() replaces the root CA loaded before it, so the target is
-// not trusted after the redirect either. (wolfSSL adds the store instead.)
+// not trusted after the redirect either.
 TEST(SSLClientRedirectTest, CaCertStoreReplacesEarlierPem) {
   auto res = GetThroughTlsRedirectToDifferentPort(
       [](SSLClient &cli) {
@@ -21374,7 +21402,6 @@ TEST(SSLClientRedirectTest, CaCertStoreReplacesEarlierPem) {
   ASSERT_FALSE(res);
   EXPECT_EQ(Error::SSLServerVerification, res.error());
 }
-#endif
 #endif
 
 #ifdef CPPHTTPLIB_SSL_ENABLED

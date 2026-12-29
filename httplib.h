@@ -25525,14 +25525,17 @@ inline bool set_ca_store(ctx_t ctx, ca_store_t store) {
   if (!ctx || !store) { return false; }
   auto *wctx = static_cast<impl::WolfSSLContext *>(ctx);
   auto *ca = static_cast<impl::WolfSSLCAStore *>(store);
-  int ret = wolfSSL_CTX_load_verify_buffer(
-      wctx->ctx, reinterpret_cast<const unsigned char *>(ca->pem_data.data()),
-      static_cast<long>(ca->pem_data.size()), SSL_FILETYPE_PEM);
-  if (ret == SSL_SUCCESS) { wctx->ca_pem_data_ += ca->pem_data; }
+  wolfSSL_CTX_UnloadCAs(wctx->ctx);
+#ifdef WOLFSSL_TRUST_PEER_CERT
+  // Loading a CA also lists it here, as a peer trusted by itself
+  wolfSSL_CTX_Unload_trust_peers(wctx->ctx);
+#endif
+  wctx->ca_pem_data_.clear();
+  auto ret = load_ca_pem(ctx, ca->pem_data.data(), ca->pem_data.size());
   // This function takes ownership of the store; the PEM data was copied into
   // the context, so release the source
   free_ca_store(store);
-  return ret == SSL_SUCCESS;
+  return ret;
 }
 
 inline size_t get_ca_certs(ctx_t ctx, std::vector<cert_t> &certs) {
@@ -25609,16 +25612,9 @@ inline bool update_server_cert(ctx_t ctx, const char *cert_pem,
 
 inline bool update_server_client_ca(ctx_t ctx, const char *ca_pem) {
   if (!ctx || !ca_pem) { return false; }
-  auto *wctx = static_cast<impl::WolfSSLContext *>(ctx);
 
-  // Replace the CAs rather than add to them, as the other backends do, once
-  // the new ones are known to load
-  auto store = create_ca_store(ca_pem, strlen(ca_pem));
-  if (!store) { return false; }
-  free_ca_store(store);
-  wolfSSL_CTX_UnloadCAs(wctx->ctx);
-  wctx->ca_pem_data_.clear();
-  return load_ca_pem(ctx, ca_pem, strlen(ca_pem));
+  // A PEM that does not load gives a null store, which keeps the old CAs
+  return set_ca_store(ctx, create_ca_store(ca_pem, strlen(ca_pem)));
 }
 
 inline bool set_verify_callback(ctx_t ctx, VerifyCallback callback) {
