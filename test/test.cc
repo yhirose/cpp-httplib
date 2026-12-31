@@ -31386,6 +31386,29 @@ TEST_F(SSEIntegrationTest, LastEventIdSentOnReconnect) {
   }
 }
 
+// Test: a received id replaces the Last-Event-ID given in the headers
+TEST_F(SSEIntegrationTest, ReceivedIdReplacesGivenLastEventId) {
+  std::mutex ids_mutex;
+  std::vector<std::string> ids; // "<count>:<value>" of each request
+  server_->Get("/given-id", [&](const Request &req, Response &res) {
+    std::lock_guard<std::mutex> lock(ids_mutex);
+    ids.push_back(std::to_string(req.get_header_value_count("Last-Event-ID")) +
+                  ":" + req.get_header_value("Last-Event-ID"));
+    res.set_content("id: 43\ndata: x\n\n", "text/event-stream");
+  });
+
+  Client client("localhost", get_port());
+  sse::SSEClient sse(client, "/given-id", {{"last-event-id", "42"}});
+  sse.on_message([&](const sse::SSEMessage &) { sse.stop(); });
+  sse.set_max_reconnect_attempts(1);
+  // The second start() sends what a reconnect does, without its wait
+  sse.start();
+  sse.start();
+
+  std::lock_guard<std::mutex> lock(ids_mutex);
+  EXPECT_EQ((std::vector<std::string>{"1:42", "1:43"}), ids);
+}
+
 // Test: an event without an id after a reconnect keeps the previous id
 TEST_F(SSEIntegrationTest, EventIdKeptAcrossReconnect) {
   std::atomic<int> connection_count{0};
