@@ -5705,6 +5705,7 @@ inline void SSEClient::run_event_loop() {
       request_headers = headers_;
     }
     if (!last_event_id_.empty()) {
+      request_headers.erase("Last-Event-ID");
       request_headers.emplace("Last-Event-ID", last_event_id_);
     }
 
