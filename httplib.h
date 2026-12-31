@@ -4497,9 +4497,15 @@ struct MbedTlsContext {
   bool verify_client = false;
   // Set by tls::set_verify_callback().
   VerifyCallback verify_callback;
+  // free_context() and each session drop one, as for an SSL_CTX
+  std::atomic<int> ref_count{1};
 
   MbedTlsContext();
   ~MbedTlsContext();
+
+  void release() {
+    if (--ref_count == 0) { delete this; }
+  }
 
   MbedTlsContext(const MbedTlsContext &) = delete;
   MbedTlsContext &operator=(const MbedTlsContext &) = delete;
@@ -21142,10 +21148,6 @@ inline SSLClient::~SSLClient() {
   // Make sure to shut down SSL since shutdown_ssl will resolve to the
   // base function rather than the derived function once we get to the
   // base class destructor, and won't free the SSL (causing a leak).
-  // This must happen before the context is freed below: some backends
-  // (e.g. mbedTLS) have the SSL session borrow a raw pointer into the
-  // context, so freeing the context first leaves close_notify reading
-  // freed memory.
   shutdown_ssl_impl(socket_, true);
   if (ctx_) {
     tls::free_context(ctx_);
@@ -23092,6 +23094,7 @@ namespace impl {
 
 // Mbed TLS session wrapper
 struct MbedTlsSession {
+  MbedTlsContext &ctx; // `ssl` points into it
   mbedtls_ssl_context ssl;
   socket_t sock = INVALID_SOCKET;
   std::string hostname;     // For client: set via set_sni
@@ -23114,15 +23117,19 @@ struct MbedTlsSession {
   // ever runs the callback of its own context.
   VerifyCallback verify_callback;
 
-  bool is_server = false;
-
   // Set once a read or write fails with a Fatal error. Mbed TLS forbids using
   // the context after that, so shutdown() sends no close_notify.
   bool failed = false;
 
-  MbedTlsSession() { mbedtls_ssl_init(&ssl); }
+  explicit MbedTlsSession(MbedTlsContext &c) : ctx(c) {
+    ++ctx.ref_count;
+    mbedtls_ssl_init(&ssl);
+  }
 
-  ~MbedTlsSession() { mbedtls_ssl_free(&ssl); }
+  ~MbedTlsSession() {
+    mbedtls_ssl_free(&ssl);
+    ctx.release();
+  }
 
   MbedTlsSession(const MbedTlsSession &) = delete;
   MbedTlsSession &operator=(const MbedTlsSession &) = delete;
@@ -23342,7 +23349,7 @@ inline int mbedtls_verify_callback(void *data, mbedtls_x509_crt *crt,
   if (accepted) {
     // Overrides the built-in verification only on a server, as on OpenSSL and
     // wolfSSL, whose clients check the verify result after the handshake
-    if (session->is_server) { *flags = 0; }
+    if (session->ctx.is_server) { *flags = 0; }
     return 0;
   }
   return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
@@ -23478,7 +23485,7 @@ inline ctx_t create_server_context() {
 }
 
 inline void free_context(ctx_t ctx) {
-  if (ctx) { delete static_cast<impl::MbedTlsContext *>(ctx); }
+  if (ctx) { static_cast<impl::MbedTlsContext *>(ctx)->release(); }
 }
 
 inline bool set_min_version(ctx_t ctx, Version version) {
@@ -23717,7 +23724,7 @@ inline session_t create_session(ctx_t ctx, socket_t sock) {
   if (!ctx || sock == INVALID_SOCKET) { return nullptr; }
   auto mctx = static_cast<impl::MbedTlsContext *>(ctx);
 
-  auto session = new (std::nothrow) impl::MbedTlsSession();
+  auto session = new (std::nothrow) impl::MbedTlsSession(*mctx);
   if (!session) { return nullptr; }
 
   session->sock = sock;
@@ -23745,7 +23752,6 @@ inline session_t create_session(ctx_t ctx, socket_t sock) {
   // may ask for. The session runs its own copy of the user's callback, which
   // set_verify_callback() cannot replace under a handshake.
   session->verify_callback = mctx->verify_callback;
-  session->is_server = mctx->is_server;
   mbedtls_ssl_set_verify(&session->ssl, impl::mbedtls_verify_callback, session);
 
   return static_cast<session_t>(session);

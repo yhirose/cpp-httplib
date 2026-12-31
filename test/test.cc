@@ -27816,6 +27816,25 @@ TEST(SSLClientTest, UnframedBodyEndsOnlyAtCloseNotify) {
   });
 }
 
+#ifndef CPPHTTPLIB_WOLFSSL_SUPPORT // wolfSSL keeps only its own context
+TEST(TlsApiTest, SessionKeepsItsContextAlive) {
+  auto sock = ::socket(AF_INET, SOCK_STREAM, 0);
+  auto ctx = tls::create_client_context();
+  auto held = std::make_shared<int>();
+  tls::set_verify_callback(ctx,
+                           [held](const tls::VerifyContext &) { return true; });
+  auto session = tls::create_session(ctx, sock);
+  EXPECT_NE(nullptr, session);
+
+  auto count = held.use_count();
+  tls::free_context(ctx);
+  EXPECT_EQ(count, held.use_count());
+  tls::free_session(session);
+  EXPECT_EQ(1, held.use_count());
+  detail::close_socket(sock);
+}
+#endif
+
 // A failed session sends nothing after the alert for its failure, not even a
 // close_notify on a graceful shutdown: Mbed TLS forbids using it again
 TEST(TlsApiTest, FailedSessionSendsNoCloseNotify) {
